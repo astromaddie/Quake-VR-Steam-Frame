@@ -1,0 +1,745 @@
+diff --git a/Misc/linux/flatpak/quakevr.sh b/Misc/linux/flatpak/quakevr.sh
+index df599a6..c5f6f3f 100755
+--- a/Misc/linux/flatpak/quakevr.sh
++++ b/Misc/linux/flatpak/quakevr.sh
+@@ -1,8 +1,8 @@
+ #!/bin/sh
+-# quakevr.sh -- the Linux launcher (docs/vr-port/LINUX.md, "Flatpak" and "Linux tarball"), one script for both builds:
++# quakevr.sh -- the Linux launcher (docs/vr-port/LINUX.md, "Flatpak" and "Linux tarball"), also used by Steam Frame.
+ #
+ #   flatpak run io.github.vittorioromeo.QuakeVR [options] [engine arguments...]   (the Flatpak: /app/bin/quakevr)
+-#   ./quakevr.sh [options] [engine arguments...]      (the tarball QuakeVR-linux-x86_64.tar.gz: beside ironwail)
++#   ./quakevr.sh [options] [engine arguments...]      (Linux tarball or Steam Frame, beside ironwail)
+ #
+ #   --quake-dir <folder>   the Quake install (the folder with id1/pak0.pak, or its rerelease folder); remembered
+ #   --flat                 flat-screen mode, no headset (the engine's -flatscreenmode, as the Windows "flat" shortcut)
+@@ -26,7 +26,19 @@ id=io.github.vittorioromeo.QuakeVR
+ self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+ here=$(cd "$(dirname "$self")" && pwd -P)
+ 
+-if [ -x "$here/ironwail" ] && [ -d "$here/quakevr" ]; then
++if [ -x "$here/ironwail" ] && [ -d "$here/share/quakevr" ]; then
++    # Steam Frame: keep saves and settings in the user's data directory across package updates.
++    mode=frame
++    engine="$here/ironwail"
++    shipped="$here/share/quakevr"
++    base="${XDG_DATA_HOME:-$HOME/.local/share}/QuakeVRUnleashed"
++    remembered="$base/quake-dir"
++    run="$here/quakevr.sh"
++    export LD_LIBRARY_PATH="$here${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
++    export SDL_VIDEODRIVER=x11 SDL_VIDEO_DRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=0 SDL_VIDEO_FORCE_EGL=0
++    # Keep the world shader on Turnip's system-memory path on Adreno 750.
++    export TU_DEBUG="${TU_DEBUG:-sysmem}"
++elif [ -x "$here/ironwail" ] && [ -d "$here/quakevr" ]; then
+     # The tarball: everything beside this script.
+     mode=tarball
+     engine="$here/ironwail"
+@@ -95,6 +107,7 @@ find_quake() {
+ }
+ 
+ # Launcher options; every other argument goes to the engine.
++flat=0
+ given=""
+ dry=0
+ n=$#
+@@ -104,7 +117,7 @@ while [ "$n" -gt 0 ]; do
+         --quake-dir=*) given="${a#--quake-dir=}" ;;
+         --quake-dir) if [ "$n" -gt 0 ]; then given="$1"; shift; n=$((n - 1)); fi ;;
+         --dry-run) dry=1 ;;
+-        --flat) set -- "$@" -flatscreenmode ;;
++        --flat|-flatscreenmode) flat=1; set -- "$@" -flatscreenmode ;;
+         --help) sed -n '2,10p' "$self" | sed 's/^# \{0,1\}//'; exit 0 ;;
+         *) set -- "$@" "$a" ;;
+     esac
+@@ -112,6 +125,7 @@ done
+ 
+ quake=""
+ if [ -n "$given" ]; then
++    if [ "$mode" = frame ]; then given=$(realpath -m -- "$given"); fi
+     if quake=$(quake_in "$given"); then
+         if [ "$dry" = 0 ]; then
+             mkdir -p "$(dirname "$remembered")" && printf '%s\n' "$given" > "$remembered" &&
+@@ -128,9 +142,35 @@ if [ -z "$quake" ] && [ -f "$remembered" ]; then
+     last=$(head -n 1 "$remembered")
+     quake=$(quake_in "$last") || say "the remembered Quake folder $last: no id1/pak0.pak seen there now"
+ fi
++if [ "$mode" = frame ] && [ -z "$quake" ]; then quake=$(quake_in "$base/Quake"); fi
+ [ -z "$quake" ] && quake=$(find_quake)
+ 
+-if [ "$mode" = flatpak ]; then
++if [ "$mode" = frame ]; then
++    # Mesa on the Adreno 750 crashes linking the bindless world shader.
++    set -- -nobindless "$@"
++    if [ "$flat" = 0 ]; then
++        # Use the specialised world and model programs on desktop GL. Let the
++        # compositor sample the rendered rectangle without a separate upscale.
++        set -- -hidemirror +vr_backend openxr +vr_mirror 0 +tune vr_gl_pc_forms 15 \
++            +tune vr_eye_subimage 2 +tune vr_gl_invalidate 1 \
++            +tune vr_geomod_blast_ms 0.3 +vr_gl_world_dlmap_coalesce 512 "$@"
++    else
++        # Bloom leaves coloured tiles over the world on Adreno.
++        set -- +vr_flat_bloom 0 "$@"
++    fi
++    if ! grep -q '^vr_cfg_version "[1-9]' "$base/quakevr/ironwail.cfg" 2>/dev/null; then
++        # Keep the full SteamVR image. The world can drop to 80% in busy scenes.
++        set -- +vr_standalone_preset 0 +vr_xr_eye_scale 1 +vr_render_scale 1 \
++            +vr_dynres_min 0.8 +vr_dynres_min_fight 0 +vr_dynres_target 0.62 \
++            +vr_gl_world_dlmap_rate 36 +vr_torch_flicker_rate 36 \
++            +vr_explosion_light_scale 0.35 +vr_explosion_debris_lights 0 \
++            +vr_explosion_debris_count 8 +vr_geomod_rubble_amount 0.65 \
++            +vr_particle_mult 0.45 +vr_particle_max_screen 0.06 +vr_particle_light 0 \
++            +vr_grade 0 +vr_amb_shafts 0 +vr_amb_motes 0 "$@"
++    fi
++fi
++
++if [ "$mode" = flatpak ] || [ "$mode" = frame ]; then
+     if [ "$dry" = 0 ]; then
+         # The writable Quake VR folder: links to the shipped files (new ones added, ones a newer version dropped
+         # removed), never over a file the game wrote.
+@@ -138,6 +178,11 @@ if [ "$mode" = flatpak ]; then
+         cp -rsn "$shipped/." "$base/quakevr/" 2>/dev/null
+         find "$base/quakevr" -xtype l -lname "$shipped/*" -delete 2>/dev/null
+     fi
++    if [ "$mode" = frame ] && [ "$dry" = 0 ]; then
++        [ -r "$base/quakevr/data/weapons.txt" ] || { say "Cannot stage $shipped in $base"; exit 1; }
++        if [ -n "$quake" ]; then quake=$(realpath -- "$quake") || exit 1; fi
++        cd "$base" || exit 1
++    fi
+     # OpenXR: the host's active runtime. The loader reads XDG_CONFIG_HOME (~/.var/app/<id>/config, where Flatpak shows
+     # the shared ~/.config/openxr too), then XDG_CONFIG_DIRS: ~/.config there as well, in case.
+     export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:$HOME/.config"
+diff --git a/Misc/linux/frame/arm64.cmake b/Misc/linux/frame/arm64.cmake
+new file mode 100644
+index 0000000..8898570
+--- /dev/null
++++ b/Misc/linux/frame/arm64.cmake
+@@ -0,0 +1,21 @@
++# Linux x86-64 host with Clang 18 and the GNU aarch64-linux-gnu cross toolchain.
++set(CMAKE_SYSTEM_NAME Linux)
++set(CMAKE_SYSTEM_PROCESSOR aarch64)
++set(CMAKE_C_COMPILER clang-18)
++set(CMAKE_CXX_COMPILER clang++-18)
++set(CMAKE_C_COMPILER_TARGET aarch64-linux-gnu)
++set(CMAKE_CXX_COMPILER_TARGET aarch64-linux-gnu)
++
++set(CMAKE_FIND_ROOT_PATH "$ENV{FRAME_SDK}")
++if (NOT IS_ABSOLUTE "${CMAKE_FIND_ROOT_PATH}" OR NOT EXISTS "${CMAKE_FIND_ROOT_PATH}/lib/pkgconfig/openxr.pc")
++    message(FATAL_ERROR "Set FRAME_SDK to the absolute path of the ARM64 development prefix")
++endif()
++set(ENV{PKG_CONFIG_LIBDIR} "${CMAKE_FIND_ROOT_PATH}/lib/pkgconfig")
++set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
++set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
++set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
++set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
++set(CMAKE_C_FLAGS_INIT "-fsigned-char -ffp-contract=off -isystem ${CMAKE_FIND_ROOT_PATH}/include")
++set(CMAKE_CXX_FLAGS_INIT "${CMAKE_C_FLAGS_INIT}")
++# The Steam runtime supplies the transitive dependencies of the shared libraries.
++set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld-18 -Wl,--allow-shlib-undefined")
+diff --git a/Misc/linux/frame/package.sh b/Misc/linux/frame/package.sh
+new file mode 100755
+index 0000000..456fde2
+--- /dev/null
++++ b/Misc/linux/frame/package.sh
+@@ -0,0 +1,54 @@
++#!/bin/bash
++# Run from the checkout root, with a fresh output directory outside it.
++set -euo pipefail
++build=${1:?usage: package.sh BUILD_DIR OPENXR_LOADER DESTINATION}
++loader=${2:?give the ARM64 OpenXR loader}
++out=${3:?give the destination directory}
++grep -qx 'QVR_STEAM_FRAME:BOOL=ON' "$build/CMakeCache.txt"
++grep -qx 'ENABLE_USERDIRS:.*=OFF' "$build/CMakeCache.txt"
++grep -qx 'QVR_NO_TESTS:BOOL=ON' "$build/CMakeCache.txt"
++readelf -d "$build/ironwail" | grep 'Shared library: \[libopenxr_loader.so.1\]'
++for binary in "$build/ironwail" "$loader"; do
++    readelf -h "$binary" | grep 'Machine:.*AArch64'
++    readelf -V "$binary" | python3 -c '
++import re, sys
++text = sys.stdin.read()
++for name, limit in [("GLIBC", (2, 39)), ("GLIBCXX", (3, 4, 33))]:
++    versions = re.findall(r"\b" + name + r"_([0-9.]+)", text)
++    if versions:
++        version = max(tuple(map(int, v.split("."))) for v in versions)
++        print(name, version)
++        if version > limit:
++            sys.exit("Newer than the Frame runtime")'
++done
++revision=$(git rev-parse HEAD)
++if [ -n "$(git status --porcelain)" ]; then revision="$revision+dirty"; fi
++mkdir "$out"
++install -m755 "$build/ironwail" Misc/linux/flatpak/quakevr.sh "$out/"
++install -m644 "$loader" "$out/libopenxr_loader.so.1"
++install -m644 Windows/OpenXR/LICENSE "$out/LICENSE.OpenXR"
++install -m644 LICENSE.txt VERSION Quake/ironwail.pak "$out/"
++# SteamVR uses the shortcut icon in the headset. Large PNGs can get a grey placeholder.
++python3 - "$out/icon.png" <<'PYTHON'
++from pathlib import Path
++import sys
++from PIL import Image
++dest = Path(sys.argv[1])
++with Image.open("Misc/linux/flatpak/icon-512.png") as src:
++    icon = src.resize((256, 256), Image.Resampling.LANCZOS)
++for colors in (128, 64, 32, 16):
++    icon.quantize(colors=colors).save(dest, optimize=True)
++    if dest.stat().st_size < 30000:
++        break
++else:
++    sys.exit("SteamVR icon is too large")
++PYTHON
++mkdir "$out/share"
++git ls-files -z -- quakevr/ ':!quakevr/motions' ':!quakevr/.gitignore' ':!quakevr/xr_layers' |
++    rsync -r --from0 --files-from=- ./ "$out/share/"
++test -s "$out/share/quakevr/maps/vrdestruct.bsp"
++test -s "$out/share/quakevr/data/weapons.txt"
++echo "$revision" > "$out/REVISION"
++cd "$out"
++find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
++sha256sum --check --quiet SHA256SUMS
+diff --git a/Quake/gl_shaders.h b/Quake/gl_shaders.h
+index 6e284f9..effbe3d 100644
+--- a/Quake/gl_shaders.h
++++ b/Quake/gl_shaders.h
+@@ -966,6 +966,12 @@ QVR_TEMPORAL_FS_OUTPUT
+ "\n"
+ QVR_WORLD_FS_FUNCTIONS // QVR: detail, parallax, specular anti-aliasing, the baked light's bumps
+ QVR_PARALLAX_DEPTH_OUT // QVR: pixel depth offset (vr_parallax_depth_write): PDO 1 in glprogs.world_pdo only (solid, not OIT)
++#ifdef QVR_STEAM_FRAME
++"#if MODE == " QS_STRINGIFY (WORLDSHADER_SOLID) " && !QVR_PDO && defined(QVR_LITE_NOPARALLAX)\n"
++"layout(early_fragment_tests) in;\n"
++"#define QVR_FRAME_DEPTH_MATCH 1\n"
++"#endif\n"
++#endif
+ QVR_WORLD_FS_LITE // QVR: the ES lite world's features compiled out of main (VR_GLESWorldLite; QUEST_OPTIMISATIONS.md 6p)
+ "void main()\n"
+ "{\n"
+@@ -1015,7 +1021,7 @@ QVR_WORLD_FS_LITE // QVR: the ES lite world's features compiled out of main (VR_
+ // QVR END
+ // QVR BEGIN: the carved world's boxes (vr/vr_geomod_draw.cpp): the world's own solid fragment inside one is discarded.
+ // After the derivatives above (their convention), before any texture read below
+-"#if MODE == " QS_STRINGIFY (WORLDSHADER_SOLID) "\n"
++"#if MODE == " QS_STRINGIFY (WORLDSHADER_SOLID) " && !defined(QVR_FRAME_DEPTH_MATCH)\n"
+ QVR_WORLD_HOLES_DISCARD
+ "#endif\n"
+ // QVR END
+diff --git a/Quake/r_alias.c b/Quake/r_alias.c
+index dc43db1..5be94de 100644
+--- a/Quake/r_alias.c
++++ b/Quake/r_alias.c
+@@ -696,6 +696,10 @@ static void R_FlushAliasInstancesNow (qboolean showtris)
+ 	mode = R_AliasShaderMode ();
+ 	depthonly = aliasdepth && !alphatest && !translucent; // QVR: a shadow map's opaque casters: no fragment shader (holey skins keep theirs)
+ 	shadeprog = GL_AliasProgram (oit, mode, alphatest, poseverttype); // QVR: made when first asked for under ES (GL_ShadersLazyStart)
++#ifdef QVR_STEAM_FRAME
++	static GLuint warmed;
++	const GLuint blend = shadeprog;
++#endif
+ 	// QVR (C5h, QUEST_OPTIMISATIONS.md 6zs): your body under vr_gl_alias_body 2 (qtune: and the gore, vr_gl_alias_flat): its dynamic
+ 	// lights added flat on the CPU, drawn by the form it would take anyway with the shader's loop over them skipped for the
+ 	// batch (BatchDlightsFlat), compiled out in the plain, gore and skin forms' flat variant (ALIASVAR_FLAT). Its own
+@@ -1050,6 +1054,30 @@ static void R_FlushAliasInstancesNow (qboolean showtris)
+ 		}
+ 		if (vr_sightprobe) // QVR (sightmixed): the test's probe of the sights' images each view binds
+ 			VR_SightProbeBound (textures[0], textures[1]);
++#ifdef QVR_STEAM_FRAME
++		// Zink builds the blended pipeline on its first draw. Warm it with
++		// the first opaque MDL in an eye, before any debris starts to fade.
++		if (blend && blend != warmed && poseverttype == PV_QUAKE1 && !translucent && !aliasdepth &&
++			!aliasxray && !showtris && !alphatest && !a2c && VR_RenderingEye () &&
++			R_GetEffectiveAlphaMode () != ALPHAMODE_OIT)
++		{
++			GLint box[4];
++			unsigned saved = glstate;
++			GLboolean scissor = glIsEnabled (GL_SCISSOR_TEST);
++			glGetIntegerv (0x0C10 /* GL_SCISSOR_BOX */, box);
++			glEnable (GL_SCISSOR_TEST);
++			glScissor (0, 0, 0, 0);
++			GL_SetState (GLS_ATTRIBS (1) | GLS_BLEND_ALPHA_OIT | GLS_NO_ZWRITE);
++			GL_UseProgram (blend);
++			R_AliasDrawSurf (hdr, 1);
++			GL_UseProgram (shadeprog);
++			GL_SetState (saved);
++			glScissor (box[0], box[1], box[2], box[3]);
++			if (!scissor)
++				glDisable (GL_SCISSOR_TEST);
++			warmed = blend;
++		}
++#endif
+ 		R_AliasDrawSurf (hdr, drawcount); // QVR: drawcount
+ 		rs_aliaspasses += hdr->numtris * drawcount;
+ 		if (dbglrz & 64) // QVR (questspikes5, vr_debug_armour 64): drawn again, every pixel failing the depth test: its geometry's cost again, unshaded
+diff --git a/Quake/r_world.c b/Quake/r_world.c
+index 10a2c77..244c2c9 100644
+--- a/Quake/r_world.c
++++ b/Quake/r_world.c
+@@ -1221,7 +1221,25 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
+ 	if (pass == BP_SOLID && !translucent) // QVR: the depth write's split (R_DrawSolidSplit)
+ 	{
+ 		VR_TemporalMotionWrites (1); // QVR: moving brush models' motion vectors (vr/vr_temporal.cpp)
++#ifdef QVR_STEAM_FRAME
++		// The depth pass already removed holes. Test against that exact
++		// surface before running the material shader. Never write depth on
++		// a discard in the early-test pass. Pixel depth offset needs its
++		// normal comparison and writes.
++		if (r_framedata.parallax2[3] <= 0.f)
++		{
++			GL_SetState (state | GLS_NO_ZWRITE);
++			glDepthFunc (GL_EQUAL);
++		}
++#endif
+ 		R_DrawSolidSplit (ents, count, texbegin, texend, program, flatprog);
++#ifdef QVR_STEAM_FRAME
++		if (r_framedata.parallax2[3] <= 0.f)
++		{
++			glDepthFunc (gl_clipcontrol_able ? GL_GEQUAL : GL_LEQUAL);
++			GL_SetState (state);
++		}
++#endif
+ 	}
+ 	else
+ 	{
+diff --git a/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp b/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
+index c201182..8603073 100644
+--- a/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
++++ b/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
+@@ -211,7 +211,7 @@ public:
+     {
+         using StoredType = ZA_DECAY(TFFwd); // not `ZA_REMOVE_CVREF`: a function type cannot be stored
+ 
+-        if constexpr (ZA_IS_POINTER(ZA_REMOVE_CVREF(TFFwd))) // a function reference is never null
++        if constexpr (za::isPointer<za::RemoveCVRef<TFFwd>>) // a function reference is never null
+             if (f == nullptr)
+                 return;
+ 
+diff --git a/Quake/vr/iw/gl_shaders_async.c b/Quake/vr/iw/gl_shaders_async.c
+index 96226ee..7ca047f 100644
+--- a/Quake/vr/iw/gl_shaders_async.c
++++ b/Quake/vr/iw/gl_shaders_async.c
+@@ -256,6 +256,10 @@ static const char *GL_AliasLiteDefines (void)
+ 		q_strlcat (gl_alias_lite_defines, "; QVR_ALITE_NOAO 1", sizeof (gl_alias_lite_defines));
+ 	if (gl_world_lite & 32)
+ 		q_strlcat (gl_alias_lite_defines, gl_world_lite_names[5], sizeof (gl_alias_lite_defines));
++#ifdef QVR_STEAM_FRAME
++	if (gl_world_lite & 64)
++		q_strlcat (gl_alias_lite_defines, "; QVR_ALITE_NORETRO 1", sizeof (gl_alias_lite_defines));
++#endif
+ 	GL_LightsLiteDefines (gl_alias_lite_defines, sizeof (gl_alias_lite_defines), false);
+ 	return gl_alias_lite_defines;
+ }
+diff --git a/Quake/vr/vr.cmake b/Quake/vr/vr.cmake
+index 6cc672f..78abb2c 100644
+--- a/Quake/vr/vr.cmake
++++ b/Quake/vr/vr.cmake
+@@ -104,6 +104,22 @@ elseif (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+ 		COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QVR_OPENXR_DIR}/lib/x64/openxr_loader.dll" $<TARGET_FILE_DIR:ironwail>)
+ endif()
+ 
++option(QVR_STEAM_FRAME "Steam Frame: render and synchronise OpenGL eye images for SteamVR" OFF)
++if (QVR_STEAM_FRAME)
++	if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT QVR_OPENXR OR NOT QVR_OPENXR_PC_FOUND OR NOT X11_FOUND)
++		message(FATAL_ERROR "Steam Frame needs the Linux OpenXR backend with GLX")
++	endif()
++	set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/vr_backend_openxr_frame.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/../gl_shaders.c"
++		"${CMAKE_CURRENT_LIST_DIR}/../r_alias.c"
++		"${CMAKE_CURRENT_LIST_DIR}/../r_world.c"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_geomod_draw.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_dynres.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_main.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_stereo.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_glsafe.cpp" APPEND PROPERTY COMPILE_DEFINITIONS QVR_STEAM_FRAME)
++endif()
++
+ # No exceptions (docs/vr-port/CODE_STYLE.md): the module and Zancle are built without them (clang-cl /EHs-c-, after
+ # CMake's /EHsc: the later wins; elsewhere -fno-exceptions).
+ set_target_properties(ironwail PROPERTIES
+@@ -189,7 +205,9 @@ if (QVR_GAME_UNITY GREATER 0)
+ 	set(QVR_GU_ITEMS "")
+ 	foreach(f ${QVR_GAME_SRC})
+ 		file(RELATIVE_PATH r "${QVR_GU_BASE}" "${f}")
+-		string(REPLACE "/" "\\" r "${r}")
++		if (CMAKE_HOST_WIN32)
++			string(REPLACE "/" "\\" r "${r}")
++		endif()
+ 		string(APPEND QVR_GU_ITEMS "${r}\n")
+ 	endforeach()
+ 	file(MAKE_DIRECTORY "${QVR_GU_DIR}")
+diff --git a/Quake/vr/vr_backend_openxr_frame.cpp b/Quake/vr/vr_backend_openxr_frame.cpp
+index bb87014..9b29b35 100644
+--- a/Quake/vr/vr_backend_openxr_frame.cpp
++++ b/Quake/vr/vr_backend_openxr_frame.cpp
+@@ -34,6 +34,10 @@
+ #include "cvars/vr_cvars_misc_s.hpp"
+ #include "cvars/vr_cvars_xr.hpp"
+ #include "vr_perfrec.hpp"
++#ifdef QVR_STEAM_FRAME
++#include "vr_api_render.h"
++#include "vr_dynres.hpp"
++#endif
+ #include "Zancle/Container/Vector.hpp"
+ #include "Zancle/Math/Atan2.hpp"
+ #include "Zancle/String/String.hpp"
+@@ -401,10 +405,17 @@ void OpenXrBackend::releaseEyeImage(int eye)
+     {
+         return;
+     }
++    #ifdef QVR_STEAM_FRAME
++    // On Zink the compositor can start reading before the last draws have finished.
++    // Start the GPU on the left eye while the CPU prepares the right one.
++    glFlush();
++    pendingEyeRelease[eye] = true;
++    #else
+     const double t0 = Sys_DoubleTime();
+     releaseImage(swapchains[arrayEyes ? 0 : eye]);
+     arrayHeld = false;
+     timeCall(CallRelease, t0);
++    #endif
+ }
+ 
+ void OpenXrBackend::endFrame(bool rendered)
+@@ -414,6 +425,26 @@ void OpenXrBackend::endFrame(bool rendered)
+         return;
+     }
+     frameBegun = false;
++    #ifdef QVR_STEAM_FRAME
++    // A failed second acquire still needs to return the first image.
++    if (pendingEyeRelease[0] || pendingEyeRelease[1])
++    {
++        const double t0 = Sys_DoubleTime();
++        glFinish();
++        for (int eye = 0; eye < 2; ++eye)
++        {
++            if (pendingEyeRelease[eye])
++            {
++                if (!releaseImage(swapchains[eye]))
++                {
++                    rendered = false;
++                }
++                pendingEyeRelease[eye] = false;
++            }
++        }
++        timeCall(CallRelease, t0);
++    }
++    #endif
+     if (arrayHeld) // (the right eye not drawn: its image given back with what the left drew)
+     {
+         releaseImage(swapchains[0]);
+@@ -549,6 +580,23 @@ void OpenXrBackend::endFrame(bool rendered)
+     {
+         lostBy(ended, "xrEndFrame");
+     }
++    #ifdef QVR_STEAM_FRAME
++    // Keep the absolute predicted time. SteamVR can double the reported period
++    // after a miss, which hides that miss if we divide by the new period.
++    if (vr_xr_log_timing.value >= 2.f)
++    {
++        const auto& left  = projViews[0].subImage.imageRect.extent;
++        const auto& right = projViews[1].subImage.imageRect.extent;
++        const bool fresh  = ended == XR_SUCCESS && rendered && frameState.shouldRender && !held &&
++                            !spaceWarpReleased[0] && !spaceWarpReleased[1];
++        Sys_Printf("frame_xr %d %lld %lld %d %d %d %d %.3f %d %d\n",
++                   host_framecount,
++                   static_cast<long long>(frameState.predictedDisplayTime),
++                   static_cast<long long>(frameState.predictedDisplayPeriod),
++                   left.width, left.height, right.width, right.height,
++                   static_cast<double>(dynres::scale()), VR_GeomodBoxesCount(), fresh ? 1 : 0);
++    }
++    #endif
+     destroyRetired(false);
+     spaceWarpReleased[0] = spaceWarpReleased[1] = false; // (the next frame's own)
+     if (traceFramesLeft > 0)
+diff --git a/Quake/vr/vr_backend_openxr_internal.hpp b/Quake/vr/vr_backend_openxr_internal.hpp
+index 98fe9f8..f568e73 100644
+--- a/Quake/vr/vr_backend_openxr_internal.hpp
++++ b/Quake/vr/vr_backend_openxr_internal.hpp
+@@ -740,6 +740,7 @@ private:
+     // vr_xr_eye_scale: smaller than recommended (each side; within 64 and the largest), at the start only.
+     bool     createEyeSwapchains();
+     unsigned eyeSwapchainsMade{0}; // eyeImagesSerial: counts createEyeSwapchains' calls
++    bool     pendingEyeRelease[2]{}; // Steam Frame: both go back after one GPU wait
+     // questopt6e: both eyes in swapchains[0], two-layer images (swapchains[1] none); the image
+     // acquired once a frame (arrayHeld, arrayImage) and released with the right eye's (or at endFrame).
+     bool                      arrayEyes{false};
+diff --git a/Quake/vr/vr_dynres.cpp b/Quake/vr/vr_dynres.cpp
+index 615eecd..fbfbc7f 100644
+--- a/Quake/vr/vr_dynres.cpp
++++ b/Quake/vr/vr_dynres.cpp
+@@ -1,6 +1,10 @@
+ // vr_dynres.cpp -- see vr_dynres.hpp.
+ 
+ #include "vr_dynres.hpp"
++#ifdef QVR_STEAM_FRAME
++#include "vr_blastcarve.hpp"
++#include "vr_api_render.h"
++#endif
+ #include "keys_seat.h"
+ #include "vr_backend.hpp"
+ #include "cvars/vr_cvars_misc_d.hpp"
+@@ -211,7 +215,12 @@ PlayerChoices playerChoices; // seat-shared: the renderer's settings
+ 
+ [[nodiscard]] double budgetMs()
+ {
+-    const double period = profile::displayPeriodMs();
++    double period = profile::displayPeriodMs();
++    #ifdef QVR_STEAM_FRAME
++    // SteamVR sometimes reports two refresh intervals after a missed frame.
++    // Raising resolution then would keep us at half rate. Budget for at least 72 Hz.
++    period = za::min(period, 1000.0 / 72.0);
++    #endif
+     // (SpaceWarp: the period is the doubled one; vr_spacewarp_budget's share of it, the rest the runtime's and headroom)
+     const double share = spacewarp::frameOn() ? za::clamp(static_cast<double>(vr_spacewarp_budget.value), 0.5, 1.0) : 1.0;
+     return za::clamp(static_cast<double>(vr_dynres_target.value), 0.3, 1.0) * share *
+@@ -373,6 +382,23 @@ void beginFrame()
+     }
+     st.on                            = true;
+     st.frameAt                       = now;
++    #ifdef QVR_STEAM_FRAME
++    // The server queues the cut before the CPU and GPU work spikes. The
++    // normal GPU feedback arrives several frames too late for that spike.
++    if (blastcarve::pending())
++    {
++        // Stop at 80% even if a saved profile allows a lower minimum.
++        int bucket = st.bucket;
++        while (bucket < normalLowestBucket() && bucketScale(bucket + 1) >= 0.8f - 1e-4f)
++        {
++            ++bucket;
++        }
++        if (bucket != st.bucket)
++        {
++            change(bucket, serial, st.lastMs, bucketScale(st.bucket));
++        }
++    }
++    #endif
+     st.drawnScale[serial % ringSize] = bucketScale(st.bucket);
+     ++fightStats.frames;
+     fightStats.below += bucketScale(st.bucket) < normalFloorScale() - 1e-4f ? 1 : 0;
+@@ -469,7 +495,16 @@ void gpuFrame(unsigned long long serial, double eyesMs)
+         profile::nowSeconds() - st.changedAt >= (st.lastWasDrop ? holdAfterDrop : holdAfterRise))
+     {
+         const float up = bucketScale(st.bucket - 1);
+-        if (za::max(st.slowCost, attack) * up * up <= st.budgetMs * riseFit)
++        // After a cut, allow for the extra brushes and lighting updates
++        // outside the eye timers before going back up a step.
++        double fit = riseFit;
++        #ifdef QVR_STEAM_FRAME
++        if (VR_GeomodBoxesCount() > 0)
++        {
++            fit = 0.68;
++        }
++        #endif
++        if (za::max(st.slowCost, attack) * up * up <= st.budgetMs * fit)
+         {
+             change(st.bucket - 1, serial, eyesMs, drawn);
+         }
+diff --git a/Quake/vr/vr_geomod_draw.cpp b/Quake/vr/vr_geomod_draw.cpp
+index fa051ce..d04d23b 100644
+--- a/Quake/vr/vr_geomod_draw.cpp
++++ b/Quake/vr/vr_geomod_draw.cpp
+@@ -102,7 +102,12 @@ void uploadBoxes()
+         entries += count[h];
+         count[h] = 0;
+     }
+-    const za::U32       listAt = 2u * static_cast<za::U32>(boxes) + buckets; // (the lists' first vec4)
++    za::U32 listAt = 2u * static_cast<za::U32>(boxes) + buckets;
++    #ifdef QVR_STEAM_FRAME
++    // Store the union just before the lists. This leaves the boxes and cell
++    // offsets intact for the shadow shader, which shares this buffer.
++    listAt += 2u;
++    #endif
+     za::Vector<za::U32> words(4 + 4 * static_cast<za::SizeT>(listAt + (entries + 3u) / 4u), 0u);
+     words[0] = static_cast<za::U32>(boxes);
+     words[1] = buckets;
+@@ -134,6 +139,23 @@ void uploadBoxes()
+         d[0]       = floatBits(static_cast<float>(first[h]));
+         d[1]       = floatBits(static_cast<float>(count[h]));
+     }
++    #ifdef QVR_STEAM_FRAME
++    if (boxes > 0)
++    {
++        za::U32* bounds = &words[4 + 4 * static_cast<za::SizeT>(listAt - 2u)];
++        for (int a = 0; a < 3; ++a)
++        {
++            float low = lo[0][a], high = hi[0][a];
++            for (za::SizeT k = 1; k < lo.size(); ++k)
++            {
++                low  = fminf(low, lo[k][a]);
++                high = fmaxf(high, hi[k][a]);
++            }
++            bounds[a]     = floatBits(low);
++            bounds[4 + a] = floatBits(high);
++        }
++    }
++    #endif
+     gfx::upload(boxBuffer, words.data(), words.size() * sizeof(za::U32));
+ }
+ 
+diff --git a/Quake/vr/vr_glsafe.cpp b/Quake/vr/vr_glsafe.cpp
+index 3e089c6..609b7a2 100644
+--- a/Quake/vr/vr_glsafe.cpp
++++ b/Quake/vr/vr_glsafe.cpp
+@@ -907,7 +907,16 @@ extern "C" int VR_GLESWorldLite(void)
+         keep |= 1 | 2 | 4 | 8 | 16 | 32 | 128;
+     }
+     const int unlit = VR_GLLiteForms(VR_GL_PCFORM_UNLIT) ? VR_GL_PCFORM_UNLIT_BIT : 0; // (the programs made: gl_shaders.c)
+-    return keep || unlit ? (worldLiteBits() & keep) | unlit : 0;
++    int flags = keep || unlit ? (worldLiteBits() & keep) | unlit : 0;
++    #ifdef QVR_STEAM_FRAME
++    // Zink handles QVR_LITE_NORETRO (bit 64) correctly. Skip the palette path
++    // while retro textures are off. The ES driver workaround above still applies.
++    if (VR_GLLiteForms(VR_GL_PCFORM_LITEWORLD) && vr_gl_world_lite.value >= 2.f && vr_retro.value == 0.f)
++    {
++        flags |= 64;
++    }
++    #endif
++    return flags;
+ }
+ 
+ namespace
+diff --git a/Quake/vr/vr_glsl_surface.h b/Quake/vr/vr_glsl_surface.h
+index 2f63c19..74290a0 100644
+--- a/Quake/vr/vr_glsl_surface.h
++++ b/Quake/vr/vr_glsl_surface.h
+@@ -212,8 +212,17 @@
+ // brushes') whose world position (in_pos, the world vertex shader's) is inside a carved box (one its cell's bucket
+ // lists: vr_geomod_draw.cpp makes the same hash). The shaders take their derivatives before any discard
+ // (world_fragment_shader's dpdx/dpdy's comment); this is the discard's place: after them, before any texture read.
++// On Frame, reject pixels outside the damaged region using the
++// combined bounds before following the grid's dependent reads.
++#ifdef QVR_STEAM_FRAME
++#define QVR_WORLD_HOLES_REGION \
++    "	&& all(greaterThan(in_pos, holes[hole_list - 2u].xyz))" \
++    " && all(lessThan(in_pos, holes[hole_list - 1u].xyz))"
++#else
++#define QVR_WORLD_HOLES_REGION
++#endif
+ #define QVR_WORLD_HOLES_DISCARD                                                                                  \
+-    "	if ((in_flags & QVR_CF_WORLD_STATIC) != 0u && hole_boxes > 0u)\n"                                          \
++    "	if ((in_flags & QVR_CF_WORLD_STATIC) != 0u && hole_boxes > 0u" QVR_WORLD_HOLES_REGION ")\n"                 \
+     "	{\n"                                                                                                       \
+     "		ivec3 hole_c = ivec3(floor(in_pos * uintBitsToFloat(hole_cell)));\n"                                      \
+     "		uint hole_h = (uint(hole_c.x) * 73856093u ^ uint(hole_c.y) * 19349663u ^ uint(hole_c.z) * 83492791u) &\n" \
+diff --git a/Quake/vr/vr_grasshands.cpp b/Quake/vr/vr_grasshands.cpp
+index a40397d..8728f92 100644
+--- a/Quake/vr/vr_grasshands.cpp
++++ b/Quake/vr/vr_grasshands.cpp
+@@ -1,6 +1,7 @@
+ // vr_grasshands.cpp -- see vr_grasshands.hpp.
+ 
+ #include "vr_grasshands.hpp"
++#include "Zancle/Math/Cos.hpp"
+ #include "q_types.h"
+ #include "cvars/vr_cvars_misc_g.hpp"
+ #include "cvars/vr_cvars_mock.hpp"
+@@ -50,6 +51,7 @@
+ 
+ #include "Zancle/Math/Clamp.hpp"
+ #include "Zancle/Math/MinMax.hpp"
++#include "Zancle/Math/Sin.hpp"
+ #include "Zancle/String/String.hpp"
+ 
+ namespace qvr::grass::grasshands
+diff --git a/Quake/vr/vr_jobs.hpp b/Quake/vr/vr_jobs.hpp
+index 3df494e..8dffc2e 100644
+--- a/Quake/vr/vr_jobs.hpp
++++ b/Quake/vr/vr_jobs.hpp
+@@ -154,7 +154,7 @@ struct JobOf final : Result<T>
+     }
+     void execute() noexcept override
+     {
+-        if constexpr (ZA_IS_VOID(T))
++        if constexpr (za::isVoid<T>)
+         {
+             f();
+         }
+@@ -223,7 +223,7 @@ public:
+     {
+         detail::JobPtr<detail::Result<T>> j = ZA_MOVE(job);
+         j->wait();
+-        if constexpr (!ZA_IS_VOID(T))
++        if constexpr (!za::isVoid<T>)
+         {
+             return ZA_MOVE(*j->value);
+         }
+diff --git a/Quake/vr/vr_main.cpp b/Quake/vr/vr_main.cpp
+index b7211cb..4bf3530 100644
+--- a/Quake/vr/vr_main.cpp
++++ b/Quake/vr/vr_main.cpp
+@@ -3489,6 +3489,10 @@ extern "C" int VR_NoWindow()
+ {
+ #ifdef __ANDROID__
+     return headsetUp() && vr_android_window.value == 0.f ? 1 : 0;
++#elif defined(QVR_STEAM_FRAME)
++    // Gamescope can block a present to the hidden SDL window, even during
++    // the console redraws before OpenXR starts. Keep the GL context only.
++    return VR_HideMirror();
+ #else
+     return 0;
+ #endif
+diff --git a/Quake/vr/vr_stereo.cpp b/Quake/vr/vr_stereo.cpp
+index be0cd0b..9f7d126 100644
+--- a/Quake/vr/vr_stereo.cpp
++++ b/Quake/vr/vr_stereo.cpp
+@@ -56,6 +56,7 @@
+ #include "vr_closeup.hpp"
+ #include "vr_loading.hpp"
+ #include "vr_main.hpp"
++#include "vr_setup.hpp"
+ #include "vr_meleehud.hpp"
+ #include "vr_menuui.hpp"
+ #include "vr_panel.hpp"
+@@ -2029,8 +2030,12 @@ extern "C" int VR_RenderView()
+     const int subImageMode = static_cast<int>(vr_eye_subimage.value);
+     // vr_menu_native (questvis): with a menu open, never the part: the world resampled to the image's size and the UI
+     // (the menu) drawn over it at that size, as sharp as at scale 1 while the world keeps its own scale
+-    const bool menuNative = key_dest == key_menu && vr_menu_native.value != 0.f;
+-    bool       subImage = stereo::resampling && !menuNative && drawnWidth <= imageWidth && drawnHeight <= imageHeight &&
++    bool nativeUi = key_dest == key_menu && vr_menu_native.value != 0.f;
++    #ifdef QVR_STEAM_FRAME
++    // The calibration instructions use the same overlay pass as the menus.
++    nativeUi = nativeUi || setup::running();
++    #endif
++    bool       subImage = stereo::resampling && !nativeUi && drawnWidth <= imageWidth && drawnHeight <= imageHeight &&
+                           (subImageMode >= 2 || (subImageMode == 1 && (VR_GLESCompat() || VR_Android()))) &&
+                           upscale::resamplesBilinearly(drawnWidth, drawnHeight, imageWidth, imageHeight);
+     subImage            = be->setEyeImageRect(0, subImage ? drawnWidth : 0, subImage ? drawnHeight : 0) && subImage;
+@@ -2146,11 +2151,19 @@ extern "C" int VR_RenderView()
+     // there the scene's shaders roll their colours off themselves (VR_SceneTone) and the in-tile pass grades and dithers
+     // (tonemap::drawInTile): only while that is all the post-process would do (tonemap::postInScene; no bloom, no OIT,
+     // not under water) and the eye fits in its image (at its size, or its lower left part: vr_eye_subimage, dynamic resolution's buckets).
+-    const int       directWanted = xrFoveation ? 2 : 0;
++    // Frame uses desktop GL on a tiled GPU. The scene shaders can tone-map and dither
++    // into the swapchain here too. Keep the usual composite for effects that need it.
++    #ifdef QVR_STEAM_FRAME
++    const bool frameDirect = !ZA_STRCMP(be->name(), "openxr") &&
++                             stereo::eyeTargets.fb.scene.samples <= 1 && vr_taa.value == 0.f;
++    #else
++    constexpr bool frameDirect = false;
++    #endif
++    const int       directWanted = (xrFoveation || frameDirect) ? 2 : 0;
+     const glm::vec3 wobble       = water::viewWobble(); // (the last frame's liquid: the eye's own is known in its view)
+     // clang-format off
+     const char* const notDirect = directWanted <= 0                       ? ""
+-                                  : !VR_GLESForm(VR_GLES_FORM_GLSL)       ? "not OpenGL ES"
++                                  : !frameDirect && !VR_GLESForm(VR_GLES_FORM_GLSL) ? "not OpenGL ES"
+                                   : singlePass && !layered                ? "single-pass stereo without the two-layer image"
+                                   : singlePass && GL_NeedsSceneEffects()  ? "single-pass stereo with a scene effect"
+                                   : spacewarp::frameOn()                 ? "SpaceWarp (its motion target needs the scene's targets)"
+diff --git a/Quake/vr/vr_xr_linuxgl.cpp b/Quake/vr/vr_xr_linuxgl.cpp
+index 063f155..e063c56 100644
+--- a/Quake/vr/vr_xr_linuxgl.cpp
++++ b/Quake/vr/vr_xr_linuxgl.cpp
+@@ -101,7 +101,14 @@ bool glxCurrent(Binding& out, const char** why)
+     out.drawable = glXGetCurrentDrawable();
+     // The context's framebuffer configuration and its visual (GLX 1.3: the context's FBConfig id, looked up).
+     int id = 0;
+-    if (glXQueryContext(display, context, GLX_FBCONFIG_ID, &id) == Success && id)
++    if ((glXQueryContext(display, context, GLX_FBCONFIG_ID, &id) != Success || id <= 0) && out.drawable)
++    {
++        // Zink can return GLX_DONT_CARE (-1) for the context. The drawable has the actual config.
++        unsigned int drawableId = 0;
++        glXQueryDrawable(display, out.drawable, GLX_FBCONFIG_ID, &drawableId);
++        id = static_cast<int>(drawableId);
++    }
++    if (id > 0)
+     {
+         int screen = DefaultScreen(display);
+         glXQueryContext(display, context, GLX_SCREEN, &screen);
