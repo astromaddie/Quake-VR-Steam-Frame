@@ -4,7 +4,7 @@ This is my native Steam Frame build of [Vittorio Romeo’s Quake VR Unleashed](h
 
 ## Install on Steam Frame
 
-Extract the [install ZIP](https://github.com/astromaddie/Quake-VR-Steam-Frame/releases/tag/v0.1.0) on the headset. Exit Steam fully, open a terminal in the extracted folder and run
+Extract the [install ZIP](https://github.com/astromaddie/Quake-VR-Steam-Frame/releases/tag/v0.2.0) on the headset. Exit Steam fully, open a terminal in the extracted folder and run
 
 ```sh
 bash install-quakevrunleashed.sh
@@ -19,6 +19,12 @@ For a custom game location, run `~/Games/QuakeVRUnleashed/quakevr.sh --quake-dir
 The installer uses Python 3.11 or newer. It adds a VR shortcut to each local Steam profile and backs up changed files beside the originals. Start Steam again after installation. Use `--check` to verify the extracted ZIP or `--no-shortcut` to add the printed path and compatibility tool yourself. For an offline install, pass `--source /path/to/archive.tar.gz` with the [pinned source archive](https://codeload.github.com/vittorioromeo/quakevr/tar.gz/0a1c7e63550749c19650de2ef8c137906bee88e1).
 
 Run the installer again to update. It keeps the previous program beside `~/Games/QuakeVRUnleashed`. To uninstall, remove the shortcut and that program directory. Keep the separate data and save folders.
+
+## Custom maps
+
+Pick **Download Maps** on the main menu to browse the maps on Quaddicted and Slipseer. They download while you keep playing, and **Play** starts them once they're in. Mods with their own game code can't be installed, because Quake VR only runs its own. If you search for one, it says so.
+
+To add a map yourself, put its `.bsp` in `~/.local/share/QuakeVRUnleashed/quakevr/maps` and restart the game. You'll find it under **Play Custom Map**. [FRAME.md](FRAME.md#custom-maps) covers map packs and reinstalling.
 
 ## Source
 

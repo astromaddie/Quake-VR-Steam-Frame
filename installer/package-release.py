@@ -5,7 +5,7 @@ import hashlib
 import sys
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
-NAME = "QuakeVRUnleashed-v0.1.0-SteamFrame"
+NAME = "QuakeVRUnleashed-v0.2.0-SteamFrame"
 HERE = Path(__file__).resolve().parent
 INSTALLER = ['install-quakevrunleashed.sh',
  'install.py',

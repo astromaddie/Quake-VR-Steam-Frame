@@ -1,5 +1,5 @@
 diff --git a/Misc/linux/flatpak/quakevr.sh b/Misc/linux/flatpak/quakevr.sh
-index df599a6..c5f6f3f 100755
+index df599a64ccac308acdeaeaef3b10d5034f7c901e..5e457af129721184285e31ae93f1650e873f7b84 100755
 --- a/Misc/linux/flatpak/quakevr.sh
 +++ b/Misc/linux/flatpak/quakevr.sh
 @@ -1,8 +1,8 @@
@@ -59,7 +59,7 @@ index df599a6..c5f6f3f 100755
      if quake=$(quake_in "$given"); then
          if [ "$dry" = 0 ]; then
              mkdir -p "$(dirname "$remembered")" && printf '%s\n' "$given" > "$remembered" &&
-@@ -128,9 +142,35 @@ if [ -z "$quake" ] && [ -f "$remembered" ]; then
+@@ -128,9 +142,36 @@ if [ -z "$quake" ] && [ -f "$remembered" ]; then
      last=$(head -n 1 "$remembered")
      quake=$(quake_in "$last") || say "the remembered Quake folder $last: no id1/pak0.pak seen there now"
  fi
@@ -68,8 +68,9 @@ index df599a6..c5f6f3f 100755
  
 -if [ "$mode" = flatpak ]; then
 +if [ "$mode" = frame ]; then
-+    # Mesa on the Adreno 750 crashes linking the bindless world shader.
-+    set -- -nobindless "$@"
++    # Mesa on the Adreno 750 crashes linking the bindless world shader. Ironwail's own add-on list has no page here
++    # (the Map Library is Quake VR's), so it isn't fetched.
++    set -- -nobindless -noaddons "$@"
 +    if [ "$flat" = 0 ]; then
 +        # Use the specialised world and model programs on desktop GL. Let the
 +        # compositor sample the rendered rectangle without a separate upscale.
@@ -96,7 +97,7 @@ index df599a6..c5f6f3f 100755
      if [ "$dry" = 0 ]; then
          # The writable Quake VR folder: links to the shipped files (new ones added, ones a newer version dropped
          # removed), never over a file the game wrote.
-@@ -138,6 +178,11 @@ if [ "$mode" = flatpak ]; then
+@@ -138,6 +179,11 @@ if [ "$mode" = flatpak ]; then
          cp -rsn "$shipped/." "$base/quakevr/" 2>/dev/null
          find "$base/quakevr" -xtype l -lname "$shipped/*" -delete 2>/dev/null
      fi
@@ -110,7 +111,7 @@ index df599a6..c5f6f3f 100755
      export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:$HOME/.config"
 diff --git a/Misc/linux/frame/arm64.cmake b/Misc/linux/frame/arm64.cmake
 new file mode 100644
-index 0000000..8898570
+index 0000000000000000000000000000000000000000..8898570cc7b1629bb28175d1c0a771e93c12ff6d
 --- /dev/null
 +++ b/Misc/linux/frame/arm64.cmake
 @@ -0,0 +1,21 @@
@@ -137,10 +138,10 @@ index 0000000..8898570
 +set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld-18 -Wl,--allow-shlib-undefined")
 diff --git a/Misc/linux/frame/package.sh b/Misc/linux/frame/package.sh
 new file mode 100755
-index 0000000..456fde2
+index 0000000000000000000000000000000000000000..ef45195865f25aa80d267252ffed53da889e5e25
 --- /dev/null
 +++ b/Misc/linux/frame/package.sh
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,57 @@
 +#!/bin/bash
 +# Run from the checkout root, with a fresh output directory outside it.
 +set -euo pipefail
@@ -151,6 +152,9 @@ index 0000000..456fde2
 +grep -qx 'ENABLE_USERDIRS:.*=OFF' "$build/CMakeCache.txt"
 +grep -qx 'QVR_NO_TESTS:BOOL=ON' "$build/CMakeCache.txt"
 +readelf -d "$build/ironwail" | grep 'Shared library: \[libopenxr_loader.so.1\]'
++# SteamOS and Steam Linux Runtime 4 both have the OpenSSL build of libcurl.so.4, with these symbol versions.
++readelf -d "$build/ironwail" | grep 'Shared library: \[libcurl.so.4\]'
++readelf -V "$build/ironwail" | grep 'Name: CURL_OPENSSL_4 '
 +for binary in "$build/ironwail" "$loader"; do
 +    readelf -h "$binary" | grep 'Machine:.*AArch64'
 +    readelf -V "$binary" | python3 -c '
@@ -195,8 +199,53 @@ index 0000000..456fde2
 +cd "$out"
 +find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 +sha256sum --check --quiet SHA256SUMS
+diff --git a/Quake/common.c b/Quake/common.c
+index d23fc97d524753b9d64f934a0b5241b02d23482d..dacba1cddae8c6b35fb58374172b847eb4e8b8a0 100644
+--- a/Quake/common.c
++++ b/Quake/common.c
+@@ -2060,6 +2060,30 @@ static int COM_FindFile (const char *filename, int *handle, FILE **file,
+ 	return ret;
+ }
+ 
++// A map's own file (maps/x.bsp, .lit, .ent, .vis, .lux) in the loose folder `dir`, whatever the case of its name or of
++// the maps folder's: Linux's file names are case-sensitive, and old map zips hold FOO.BSP. Its path into `path`; false:
++// none (always on Windows, where the plain lookup has found it already).
++static qboolean COM_FindMapAnyCase (const char *dir, const char *filename, char *path, size_t pathsize)
++{
++#ifdef _WIN32
++	return false;
++#else
++	const char *ext;
++
++	if (strncmp (filename, "maps/", 5) || strchr (filename + 5, '/'))
++		return false;
++	ext = COM_FileGetExtension (filename);
++	if (q_strcasecmp (ext, "bsp") && q_strcasecmp (ext, "lit") && q_strcasecmp (ext, "ent") &&
++		q_strcasecmp (ext, "vis") && q_strcasecmp (ext, "lux"))
++		return false;
++	if ((size_t) q_snprintf (path, pathsize, "%s/maps", dir) >= pathsize || !Sys_MatchFileCase (path))
++		return false;
++	if (q_strlcat (path, filename + 4, pathsize) >= pathsize)
++		return false;
++	return Sys_MatchFileCase (path) && (Sys_FileType (path) & FS_ENT_FILE);
++#endif
++}
++
+ static int COM_FindFileRun (const char *filename, int *handle, FILE **file,
+ 							unsigned int *path_id, qboolean *nowhere)
+ // QVR END
+@@ -2169,7 +2193,8 @@ static int COM_FindFileRun (const char *filename, int *handle, FILE **file,
+ 			q_snprintf (netpath, sizeof(netpath), "%s/%s",search->filename, filename);
+ 			i = VR_FileCacheHas (netpath); // QVR: while loading, each directory listed once (vr_fscache.cpp)
+ 			if (i == 0 || (i < 0 && ! (COM_ProbeFileType (netpath) & FS_ENT_FILE)))
+-				continue;
++				if (!COM_FindMapAnyCase (search->filename, filename, netpath, sizeof(netpath))) // QVR: or maps/FOO.BSP
++					continue;
+ 
+ 			q_strlcpy(com_filesource, search->filename, sizeof(com_filesource)); // QVR: the file's source (the language fallback)
+ 			if (path_id)
 diff --git a/Quake/gl_shaders.h b/Quake/gl_shaders.h
-index 6e284f9..effbe3d 100644
+index 6e284f99333dd6fee3b23d6e40cf47f4515d49f6..effbe3dd093afa08bc036d3dca0db30605486a0e 100644
 --- a/Quake/gl_shaders.h
 +++ b/Quake/gl_shaders.h
 @@ -966,6 +966,12 @@ QVR_TEMPORAL_FS_OUTPUT
@@ -221,8 +270,25 @@ index 6e284f9..effbe3d 100644
  QVR_WORLD_HOLES_DISCARD
  "#endif\n"
  // QVR END
+diff --git a/Quake/host_cmd.c b/Quake/host_cmd.c
+index bd7058d0683217160817dfd9f8c9c3fb009060ed..2d48cca4d11e980ea738db920617f93662125ffb 100644
+--- a/Quake/host_cmd.c
++++ b/Quake/host_cmd.c
+@@ -518,9 +518,10 @@ void ExtraMaps_Init (void)
+ 			findfile_t	*find;
+ 
+ 			q_snprintf (dir, sizeof (dir), "%s/maps", search->filename);
+-			for (find = Sys_FindFirst (dir, "bsp"); find; find = Sys_FindNext (find))
++			Sys_MatchFileCase (dir); // QVR: or Maps, and FOO.BSP in it (a map copied in by hand: COM_FindMapAnyCase)
++			for (find = Sys_FindFirst (dir, NULL); find; find = Sys_FindNext (find)) // QVR: was "bsp" (case-sensitive on Linux)
+ 			{
+-				if (find->attribs & FA_DIRECTORY)
++				if (find->attribs & FA_DIRECTORY || q_strcasecmp (COM_FileGetExtension (find->name), "bsp"))
+ 					continue;
+ 				COM_StripExtension (find->name, mapname, sizeof (mapname));
+ 				ExtraMaps_Add (mapname, search);
 diff --git a/Quake/r_alias.c b/Quake/r_alias.c
-index dc43db1..5be94de 100644
+index dc43db1281e76feeb5d5a363e6a9a026b8c3a982..5be94dea576537d4a48a752d4de0f268222dd99a 100644
 --- a/Quake/r_alias.c
 +++ b/Quake/r_alias.c
 @@ -696,6 +696,10 @@ static void R_FlushAliasInstancesNow (qboolean showtris)
@@ -268,7 +334,7 @@ index dc43db1..5be94de 100644
  		rs_aliaspasses += hdr->numtris * drawcount;
  		if (dbglrz & 64) // QVR (questspikes5, vr_debug_armour 64): drawn again, every pixel failing the depth test: its geometry's cost again, unshaded
 diff --git a/Quake/r_world.c b/Quake/r_world.c
-index 10a2c77..244c2c9 100644
+index 10a2c77fb624e71ce69db259bac54d4623905571..244c2c9acca4d9d00d5213d74a83c2e17c801446 100644
 --- a/Quake/r_world.c
 +++ b/Quake/r_world.c
 @@ -1221,7 +1221,25 @@ static void R_DrawBrushModels_Real (entity_t **ents, int count, brushpass_t pass
@@ -298,7 +364,7 @@ index 10a2c77..244c2c9 100644
  	else
  	{
 diff --git a/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp b/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
-index c201182..8603073 100644
+index c201182655ae95204d2bfda0900d53df43ad93c8..860307389e4824c7f228470c7ab364b002ee456c 100644
 --- a/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
 +++ b/Quake/vr/external/zancle/include/Zancle/Vocabulary/FixedFunction.hpp
 @@ -211,7 +211,7 @@ public:
@@ -311,7 +377,7 @@ index c201182..8603073 100644
                  return;
  
 diff --git a/Quake/vr/iw/gl_shaders_async.c b/Quake/vr/iw/gl_shaders_async.c
-index 96226ee..7ca047f 100644
+index 96226eebded6b1625632c9a271f329c4be540d10..7ca047f3de16a91267ce58735e515dd01857c52a 100644
 --- a/Quake/vr/iw/gl_shaders_async.c
 +++ b/Quake/vr/iw/gl_shaders_async.c
 @@ -256,6 +256,10 @@ static const char *GL_AliasLiteDefines (void)
@@ -326,10 +392,10 @@ index 96226ee..7ca047f 100644
  	return gl_alias_lite_defines;
  }
 diff --git a/Quake/vr/vr.cmake b/Quake/vr/vr.cmake
-index 6cc672f..78abb2c 100644
+index 6cc672fc115404e478c68714525f5d603aa7a82e..f780e2ba1acf79e4020b2b3fded17a4e3c3e3899 100644
 --- a/Quake/vr/vr.cmake
 +++ b/Quake/vr/vr.cmake
-@@ -104,6 +104,22 @@ elseif (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+@@ -104,6 +104,26 @@ elseif (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
  		COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QVR_OPENXR_DIR}/lib/x64/openxr_loader.dll" $<TARGET_FILE_DIR:ironwail>)
  endif()
  
@@ -337,6 +403,9 @@ index 6cc672f..78abb2c 100644
 +if (QVR_STEAM_FRAME)
 +	if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT QVR_OPENXR OR NOT QVR_OPENXR_PC_FOUND OR NOT X11_FOUND)
 +		message(FATAL_ERROR "Steam Frame needs the Linux OpenXR backend with GLX")
++	endif()
++	if (NOT CURL_FOUND)
++		message(FATAL_ERROR "Steam Frame needs libcurl's headers and library for the Map Library's downloads")
 +	endif()
 +	set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/vr_backend_openxr_frame.cpp"
 +		"${CMAKE_CURRENT_LIST_DIR}/../gl_shaders.c"
@@ -346,13 +415,14 @@ index 6cc672f..78abb2c 100644
 +		"${CMAKE_CURRENT_LIST_DIR}/vr_dynres.cpp"
 +		"${CMAKE_CURRENT_LIST_DIR}/vr_main.cpp"
 +		"${CMAKE_CURRENT_LIST_DIR}/vr_stereo.cpp"
++		"${CMAKE_CURRENT_LIST_DIR}/vr_update.cpp"
 +		"${CMAKE_CURRENT_LIST_DIR}/vr_glsafe.cpp" APPEND PROPERTY COMPILE_DEFINITIONS QVR_STEAM_FRAME)
 +endif()
 +
  # No exceptions (docs/vr-port/CODE_STYLE.md): the module and Zancle are built without them (clang-cl /EHs-c-, after
  # CMake's /EHsc: the later wins; elsewhere -fno-exceptions).
  set_target_properties(ironwail PROPERTIES
-@@ -189,7 +205,9 @@ if (QVR_GAME_UNITY GREATER 0)
+@@ -189,7 +209,9 @@ if (QVR_GAME_UNITY GREATER 0)
  	set(QVR_GU_ITEMS "")
  	foreach(f ${QVR_GAME_SRC})
  		file(RELATIVE_PATH r "${QVR_GU_BASE}" "${f}")
@@ -364,7 +434,7 @@ index 6cc672f..78abb2c 100644
  	endforeach()
  	file(MAKE_DIRECTORY "${QVR_GU_DIR}")
 diff --git a/Quake/vr/vr_backend_openxr_frame.cpp b/Quake/vr/vr_backend_openxr_frame.cpp
-index bb87014..9b29b35 100644
+index bb8701441bcd162ad386cd0fba5b2abd1c0eccfb..9b29b357f048bac262c41bee440d1550b7ef588f 100644
 --- a/Quake/vr/vr_backend_openxr_frame.cpp
 +++ b/Quake/vr/vr_backend_openxr_frame.cpp
 @@ -34,6 +34,10 @@
@@ -448,7 +518,7 @@ index bb87014..9b29b35 100644
      spaceWarpReleased[0] = spaceWarpReleased[1] = false; // (the next frame's own)
      if (traceFramesLeft > 0)
 diff --git a/Quake/vr/vr_backend_openxr_internal.hpp b/Quake/vr/vr_backend_openxr_internal.hpp
-index 98fe9f8..f568e73 100644
+index 98fe9f8c1800dbaa35ea0679d06766c87cd665e2..f568e7340b680651a1af9f29d61ed2e8ab799656 100644
 --- a/Quake/vr/vr_backend_openxr_internal.hpp
 +++ b/Quake/vr/vr_backend_openxr_internal.hpp
 @@ -740,6 +740,7 @@ private:
@@ -460,7 +530,7 @@ index 98fe9f8..f568e73 100644
      // acquired once a frame (arrayHeld, arrayImage) and released with the right eye's (or at endFrame).
      bool                      arrayEyes{false};
 diff --git a/Quake/vr/vr_dynres.cpp b/Quake/vr/vr_dynres.cpp
-index 615eecd..fbfbc7f 100644
+index 615eecd6e66ed783d2c447a0377882461b062c5b..fbfbc7f193e11629fe66a6d19b2b4524da5866d0 100644
 --- a/Quake/vr/vr_dynres.cpp
 +++ b/Quake/vr/vr_dynres.cpp
 @@ -1,6 +1,10 @@
@@ -531,7 +601,7 @@ index 615eecd..fbfbc7f 100644
              change(st.bucket - 1, serial, eyesMs, drawn);
          }
 diff --git a/Quake/vr/vr_geomod_draw.cpp b/Quake/vr/vr_geomod_draw.cpp
-index fa051ce..d04d23b 100644
+index fa051ce5c3d16fabbe043b941c5ff00853fc7419..d04d23b24cda7b2d4fe72b7de969fa44fa8bd046 100644
 --- a/Quake/vr/vr_geomod_draw.cpp
 +++ b/Quake/vr/vr_geomod_draw.cpp
 @@ -102,7 +102,12 @@ void uploadBoxes()
@@ -573,7 +643,7 @@ index fa051ce..d04d23b 100644
  }
  
 diff --git a/Quake/vr/vr_glsafe.cpp b/Quake/vr/vr_glsafe.cpp
-index 3e089c6..609b7a2 100644
+index 3e089c6849aeca69fcd60074c963cdad6894f4b4..609b7a285cb0e191a6004c2bed02b44366cacde0 100644
 --- a/Quake/vr/vr_glsafe.cpp
 +++ b/Quake/vr/vr_glsafe.cpp
 @@ -907,7 +907,16 @@ extern "C" int VR_GLESWorldLite(void)
@@ -595,7 +665,7 @@ index 3e089c6..609b7a2 100644
  
  namespace
 diff --git a/Quake/vr/vr_glsl_surface.h b/Quake/vr/vr_glsl_surface.h
-index 2f63c19..74290a0 100644
+index 2f63c19f460f354e790a5ffa6f8a85c25a4b7185..74290a07778b7c9434197285e21d46fd4fd1407c 100644
 --- a/Quake/vr/vr_glsl_surface.h
 +++ b/Quake/vr/vr_glsl_surface.h
 @@ -212,8 +212,17 @@
@@ -618,7 +688,7 @@ index 2f63c19..74290a0 100644
      "		ivec3 hole_c = ivec3(floor(in_pos * uintBitsToFloat(hole_cell)));\n"                                      \
      "		uint hole_h = (uint(hole_c.x) * 73856093u ^ uint(hole_c.y) * 19349663u ^ uint(hole_c.z) * 83492791u) &\n" \
 diff --git a/Quake/vr/vr_grasshands.cpp b/Quake/vr/vr_grasshands.cpp
-index a40397d..8728f92 100644
+index a40397d191d9c775173fedec9a71547c269cd06b..8728f92cbdf64bdcaa704ca72cf6eb56e63fc6d3 100644
 --- a/Quake/vr/vr_grasshands.cpp
 +++ b/Quake/vr/vr_grasshands.cpp
 @@ -1,6 +1,7 @@
@@ -638,7 +708,7 @@ index a40397d..8728f92 100644
  
  namespace qvr::grass::grasshands
 diff --git a/Quake/vr/vr_jobs.hpp b/Quake/vr/vr_jobs.hpp
-index 3df494e..8dffc2e 100644
+index 3df494e4c89ef1ec3649cc6bd18512d56e3bc73a..8dffc2ef0ad025bcd3035e1e80c5dba3cf96bade 100644
 --- a/Quake/vr/vr_jobs.hpp
 +++ b/Quake/vr/vr_jobs.hpp
 @@ -154,7 +154,7 @@ struct JobOf final : Result<T>
@@ -660,7 +730,7 @@ index 3df494e..8dffc2e 100644
              return ZA_MOVE(*j->value);
          }
 diff --git a/Quake/vr/vr_main.cpp b/Quake/vr/vr_main.cpp
-index b7211cb..4bf3530 100644
+index b7211cbb644f12b48fd758b37882a9bd2312e877..4bf353001667668b3146c309f757052284a4f248 100644
 --- a/Quake/vr/vr_main.cpp
 +++ b/Quake/vr/vr_main.cpp
 @@ -3489,6 +3489,10 @@ extern "C" int VR_NoWindow()
@@ -674,8 +744,827 @@ index b7211cb..4bf3530 100644
  #else
      return 0;
  #endif
+diff --git a/Quake/vr/vr_mapinstall.cpp b/Quake/vr/vr_mapinstall.cpp
+index 44c7605eea9916fbb8216137ea875646b70de427..63177ea8ae5237a2dbd4ca31445080ea54e53080 100644
+--- a/Quake/vr/vr_mapinstall.cpp
++++ b/Quake/vr/vr_mapinstall.cpp
+@@ -116,6 +116,13 @@ za::String addonsRootName;
+     return addonsRoot() + "/" + za::String{za::StringView{sha}.substrByPosLen(0, za::min(sha.size(), za::SizeT{16}))};
+ }
+ 
++// A package is unpacked beside its folder, in <folder>.new, renamed <folder>.ready once its files are all there: only
++// then does it take the folder's place (commitInstall), the one it replaces kept as <folder>.old until it has. So the
++// folder itself is always a whole package, whenever the game is stopped (recoverFolders, at start-up).
++constexpr char stagingSuffix[] = ".new";
++constexpr char readySuffix[]   = ".ready";
++constexpr char oldSuffix[]     = ".old";
++
+ // The package whose folder is mounted (main thread; "" : none, the stock game's folders alone), and the one Play just
+ // asked for (its `map` command keeps it whatever the stock game has of the same name).
+ za::String activeSha;
+@@ -124,6 +131,8 @@ za::String playPending;
+ za::String       playProblemSha;
+ za::String       playProblemText;
+ const za::String noPlayProblem;
++// The packages found to carry game code only once unpacked (in a pak: the index doesn't list it), until the game ends.
++za::Vector<za::String> foundGameCode;
+ bool             baseOnly = false; // VR_SkipSearchPath: the packages' folders skipped (the stock game asked alone)
+ 
+ // The handoff (vr_mapindex.cpp's shape): the thread fills `pending`, poll() takes it.
+@@ -187,10 +196,9 @@ struct Request
+ {
+     za::String sha, title, urls; // the mirrors, mapindex::partSep separated
+     za::String extract;          // install.extract: where the zip's root goes ("{base}/id1/maps/", "{base}/", ...)
+-    za::String root;             // the package's own folder the files go to (addonDir)
++    za::String root;             // the folder its files are unpacked to (addonDir's stagingSuffix)
+     za::U64    zipBytes{0};
+     bool       install{true};
+-    bool       wasInstalled{false}; // the registry names it already (otherwise its folder holds nothing of ours yet)
+     za::U64    maxZipBytes{0};      // vr_maps_max_download_mb in bytes (0: no limit)
+     za::U64    fakeFreeBytes{0};    // vr_maps_debug_free_mb in bytes (0: the disk's own free space)
+     bool       refuseLocal{true};   // no mirror on a local address (vr_maps_allow_local 0)
+@@ -218,6 +226,7 @@ Request request;
+ bool writeRegistry();
+ void rebuildPackages();
+ void migrateMerged();
++void recoverFolders();
+ bool safePath(const char* name, za::String& out);
+ 
+ void loadRegistry()
+@@ -272,9 +281,126 @@ void loadRegistry()
+     {
+         migrateMerged();
+     }
++    recoverFolders();
+     rebuildPackages();
+ }
+ 
++// <folder>.ready into the package's place; the folder it replaces goes. False: it could not be, and the old one stays.
++bool swapIn(const za::String& root)
++{
++    const za::String ready = root + readySuffix;
++    const za::String old   = root + oldSuffix;
++    const bool       had   = files::isDirectory(root.cStr());
++    if (had)
++    {
++        if (files::isDirectory(old.cStr()))
++        {
++            files::removeAll(old.cStr());
++        }
++        if (!files::rename(root.cStr(), old.cStr()))
++        {
++            return false;
++        }
++    }
++    if (!files::rename(ready.cStr(), root.cStr()))
++    {
++        if (had)
++        {
++            files::rename(old.cStr(), root.cStr());
++        }
++        return false;
++    }
++    if (had)
++    {
++        files::removeAll(old.cStr());
++    }
++    VR_FileCacheForget();
++    return true;
++}
++
++// Start-up: what a job the game was stopped in the middle of left beside the packages' folders. An unpacking that never
++// finished goes. A finished one the registry names takes its place now (its record is written first); one it doesn't
++// name, or names with other files, goes. A folder moved aside goes back if the registry names it and nothing took its
++// place (uninstall() moves one aside too, before the registry forgets it).
++void recoverFolders()
++{
++    za::Vector<za::String> stems;
++    const za::String&      root = addonsRoot();
++    if (root.empty() || !files::isDirectory(root.cStr()))
++    {
++        return;
++    }
++    files::forEachEntry(root.cStr(),
++                        [&](const char* name, bool isDirectory)
++    {
++        constexpr za::SizeT idLength = 16;
++        for (za::SizeT i = 0; i < idLength; i++)
++        {
++            if (!isxdigit(static_cast<unsigned char>(name[i])))
++            {
++                return; // (not a folder of this module's: left alone)
++            }
++        }
++        const char* suffix = name + idLength;
++        if (isDirectory && (!ZA_STRCMP(suffix, stagingSuffix) || !ZA_STRCMP(suffix, readySuffix) || !ZA_STRCMP(suffix, oldSuffix)))
++        {
++            const za::String stem{name, idLength};
++            for (const za::String& s : stems)
++            {
++                if (s == stem)
++                {
++                    return;
++                }
++            }
++            stems.pushBack(stem);
++        }
++    });
++    for (const za::String& stem : stems)
++    {
++        const za::String dir     = root + "/" + stem;
++        const za::String staging = dir + stagingSuffix, ready = dir + readySuffix, old = dir + oldSuffix;
++        bool             named = false; // the registry has it
++        bool             whole = true;  // <folder>.ready holds every file it names, at its size
++        for (const InstalledFile& f : registry.files)
++        {
++            if (f.sha.startsWith(stem))
++            {
++                const za::String path = ready + "/" + f.path;
++                named                 = true;
++                whole                 = whole && files::isFile(path.cStr()) && files::fileSize(path.cStr()) == f.bytes;
++            }
++        }
++        if (files::isDirectory(staging.cStr()))
++        {
++            files::removeAll(staging.cStr());
++            Con_SafePrintf("maps: %s removed (an install that never finished)\n", staging.cStr());
++        }
++        if (files::isDirectory(ready.cStr()))
++        {
++            if (named && whole && swapIn(dir))
++            {
++                Con_SafePrintf("maps: %s finished (the game was stopped as it was installed)\n", dir.cStr());
++            }
++            else
++            {
++                files::removeAll(ready.cStr());
++                Con_SafePrintf("maps: %s removed (an install that never finished)\n", ready.cStr());
++            }
++        }
++        if (files::isDirectory(old.cStr()))
++        {
++            if (!named || files::isDirectory(dir.cStr()))
++            {
++                files::removeAll(old.cStr());
++            }
++            else if (files::rename(old.cStr(), dir.cStr()))
++            {
++                Con_SafePrintf("maps: %s put back (the game was stopped as it was moved)\n", dir.cStr());
++            }
++        }
++    }
++}
++
+ // The old layout (every package's files written into the game dir itself, where they could meet each other's and
+ // override the stock game's for every map) moved to the packages' own folders, once: each file the list names is
+ // moved to the same path in its package's folder; one no longer there is dropped from the list.
+@@ -359,7 +485,9 @@ bool writeRegistry()
+         out += f.path;
+         out += "\n";
+     }
+-    return files::writeText(registryPath.cStr(), out);
++    // (whole or not at all: a list cut short would forget the packages it no longer names)
++    const za::String part = registryPath + ".part";
++    return files::writeText(part.cStr(), out) && files::rename(part.cStr(), registryPath.cStr());
+ }
+ 
+ // ---------------------------------------------------------------- the paths a zip entry may be written to
+@@ -903,6 +1031,13 @@ struct ZipReader
+            !q_strcasecmp(leaf.cStr(), "csprogs.dat") || !q_strcasecmp(leaf.cStr(), "progs.lno");
+ }
+ 
++// Why such a package is not installed (`file`: the one found).
++[[nodiscard]] za::String refusedGameCode(const za::String& file)
++{
++    return za::String{"it is a mod with its own game code ("} + file +
++           "). Quake VR only runs its own game code, so this package can't be installed";
++}
++
+ // The startup scripts and settings a mod's folder carries: never installed (they are not run from a package's folder,
+ // and are not the game's to take).
+ [[nodiscard]] bool startupConfig(const za::String& path)
+@@ -955,6 +1090,20 @@ struct ZipReader
+     return out;
+ }
+ 
++// Where a map's file goes: maps/, keeping the folders under a maps/ of its own ("maps/ad_brk/brick01.bsp" is a piece the
++// map asks for by that path; mapFileName leaves its case alone too).
++[[nodiscard]] za::String mapPath(const za::String& rel)
++{
++    for (za::SizeT i = 0; i + 5 <= rel.size(); i++)
++    {
++        if ((i == 0 || rel.cStr()[i - 1] == '/') && !q_strncasecmp(rel.cStr() + i, "maps/", 5))
++        {
++            return za::String{"maps/"} + za::String{rel.substrByPosLen(i + 5, rel.size() - i - 5)};
++        }
++    }
++    return za::String{"maps/"} + baseName(rel);
++}
++
+ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+ {
+     ZipReader reader;
+@@ -1004,7 +1153,8 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+         if (!it.dir && gameCode(it.path))
+         {
+             // A mod, not a map package: its own game code would take the place of Quake VR's.
+-            why = za::String{"it carries its own game code ("} + it.path + "): a mod Quake VR cannot play";
++            why          = refusedGameCode(it.path);
++            job.gameCode = true;
+             return false;
+         }
+         if (!it.dir && startupConfig(it.path))
+@@ -1029,7 +1179,7 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+               za::toString(maxUnpackRatio) + " to 1): refused as a zip bomb";
+         return false;
+     }
+-    // Room for them (the package's folder is made first: the free space is asked of the volume it is on).
++    // Room for them (the folder they go to is made first: the free space is asked of the volume it is on).
+     files::createDirectories(request.root.cStr());
+     if (!roomFor(request.root, unpacked, "unpacking its files", why))
+     {
+@@ -1047,7 +1197,8 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+     int               skipped = 0;
+     int               done    = 0;
+     za::String        notes;
+-    const za::String& root = request.root; // the package's own folder (every path below is in it)
++    za::String        writeFailed; // the first file that could not be written (a full disk): the install fails
++    const za::String& root = request.root; // the folder they are unpacked to (every path below is in it)
+ 
+     // One file into the package's folder: `overwrite` for a pak's (the engine reads a pak over the folder's loose
+     // files, and a later pak over an earlier one); otherwise one already there (the same path twice in a zip) is kept.
+@@ -1081,9 +1232,11 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+         }
+         if (!files::writeBytes(target.cStr(), data, size))
+         {
+-            notes += "could not write ";
+-            notes += placed;
+-            notes += "; ";
++            files::remove(target.cStr()); // (whatever part of it was written)
++            if (writeFailed.empty())
++            {
++                writeFailed = placed;
++            }
+             return false;
+         }
+         for (InstalledFile& w : job.wrote)
+@@ -1103,6 +1256,24 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+         return true;
+     };
+ 
++    // A map's companion file: a BSP of its name is in the same folder of the zip.
++    const auto besideBsp = [&](const za::String& path)
++    {
++        if (!endsFolded(path, ".lit") && !endsFolded(path, ".ent") && !endsFolded(path, ".vis") && !endsFolded(path, ".lux"))
++        {
++            return false;
++        }
++        const za::String bsp = za::String{path.substrByPosLen(0, path.size() - 4)} + ".bsp";
++        for (const Item& other : items)
++        {
++            if (!other.dir && !q_strcasecmp(other.path.cStr(), bsp.cStr()))
++            {
++                return true;
++            }
++        }
++        return false;
++    };
++
+     // The packs at the package's root (pak0.pak, ...): their files unpacked after the loose ones, in order, each pak
+     // taken out of the zip only then (one in memory at a time).
+     struct Pak
+@@ -1145,11 +1316,12 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+         {
+             continue; // (a folder's own entry, "gfx/": its files' folders are made as they are written)
+         }
+-        // A BSP to maps/, under its own name only: that is where the engine's `map` command looks. Everything else
+-        // where the index says the zip's root goes (maps/ for most single maps: a .lit beside its BSP), keeping its
+-        // path (textures and sounds are named from the game dir).
++        // A BSP to maps/: that is where the engine's `map` command looks. Its .lit, .ent, .vis and .lux go with it (the
++        // index doesn't always say where a zip's root goes: some give only an extractmapping, not read here).
++        // Everything else where the index says the zip's root goes, keeping its path (textures and sounds are named
++        // from the game dir).
+         const za::String placed = mapFileName(
+-            endsFolded(rel, ".bsp") ? za::String{"maps/"} + baseName(rel)
++            endsFolded(rel, ".bsp") || besideBsp(it.path) ? mapPath(rel)
+             : prefix.size() && !(firstSegment(rel).size() && assetFolder(firstSegment(rel)))
+                 ? prefix + "/" + rel
+                 : rel);
+@@ -1177,6 +1349,11 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+         }
+         place(placed, data, static_cast<za::SizeT>(got), false);
+         free(data);
++        if (writeFailed.size())
++        {
++            why = za::String{"could not write "} + writeFailed + " (is the disk full?)";
++            return false;
++        }
+     }
+ 
+     // The packs, unpacked into loose files of the package's folder (a pak in a package's folder would not be read:
+@@ -1223,8 +1400,8 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+             ZA_MEMCPY(raw, d + dirOfs + e * 64, 56);
+             if (gameCode(za::String{raw}))
+             {
+-                why = za::String{"its pak"} + za::toString(pak.number) + ".pak carries its own game code (" + raw +
+-                      "): a mod Quake VR cannot play";
++                why          = refusedGameCode(za::String{"pak"} + za::toString(pak.number) + ".pak, " + raw);
++                job.gameCode = true;
+                 return false;
+             }
+         }
+@@ -1253,6 +1430,11 @@ bool extractZip(const za::String& zipFile, Job& job, za::String& why)
+                 continue;
+             }
+             place(mapFileName(name), d + pos, static_cast<za::SizeT>(len), true);
++            if (writeFailed.size())
++            {
++                why = za::String{"could not write "} + writeFailed + " (is the disk full?)";
++                return false;
++            }
+         }
+     }
+     if (configs)
+@@ -1521,12 +1703,18 @@ int run()
+             SDL_AtomicSet(&livePhase, static_cast<int>(Phase::Extract));
+             SDL_AtomicSet(&progress, downloadShare);
+             const za::U32 e0 = SDL_GetTicks();
+-            if (!request.wasInstalled)
++            // The last job's leavings, if any (the package installed now is in its own folder, and stays as it is until
++            // this one is whole).
++            const za::String ready = addonDir(request.sha) + readySuffix;
++            const auto       clear = [](const za::String& dir)
+             {
+-                // Whatever an unpacking that never finished left (the game killed in the middle of one): the folder is
+-                // this package's own, and the registry names nothing in it, so it starts empty.
+-                files::removeAll(request.root.cStr());
+-            }
++                if (files::isDirectory(dir.cStr()))
++                {
++                    files::removeAll(dir.cStr());
++                }
++            };
++            clear(request.root);
++            clear(ready);
+             za::String note;
+             const bool extracted = extractZip(zipFile, *job, note);
+             job->extractMs       = static_cast<int>(SDL_GetTicks() - e0);
+@@ -1535,6 +1723,11 @@ int run()
+                 ok  = false;
+                 why = note;
+             }
++            else if (!files::rename(request.root.cStr(), ready.cStr()))
++            {
++                ok  = false;
++                why = za::String{"could not write "} + ready;
++            }
+             else
+             {
+                 job->message = za::toString(job->written) + " file(s) written";
+@@ -1571,6 +1764,10 @@ int run()
+     }
+     if (!ok)
+     {
++        if (request.install && files::isDirectory(request.root.cStr()))
++        {
++            files::removeAll(request.root.cStr()); // (what it had unpacked)
++        }
+         job->phase   = Phase::Failed;
+         job->message = why;
+     }
+@@ -1689,9 +1886,46 @@ void poll()
+ namespace
+ {
+ 
+-// The job its thread handed off: its console line, and what it wrote recorded (Done) or removed again (anything else).
+-// poll(), and finish(): a job that stopped because the game quit is rolled back too (poll() never runs again), so no
+-// unpacking leaves files the registry does not name.
++// A finished install into place: the registry first, then the folder (recoverFolders does the second if the game is
++// stopped between the two). False: neither, and the package installed before, if there was one, stays; `why` says so.
++[[nodiscard]] bool commitInstall(const Job& j, za::String& why)
++{
++    za::Vector<InstalledFile> before = registry.files;
++    za::Vector<InstalledFile> now;
++    for (const InstalledFile& f : before)
++    {
++        if (f.sha != j.sha)
++        {
++            now.pushBack(f);
++        }
++    }
++    for (const InstalledFile& f : j.wrote)
++    {
++        now.pushBack(f);
++    }
++    registry.files        = ZA_MOVE(now);
++    const za::String root = addonDir(j.sha);
++    if (!writeRegistry())
++    {
++        why = za::String{"could not write "} + registryPath + " (is the disk full?)";
++    }
++    else if (swapIn(root))
++    {
++        rebuildPackages();
++        return true;
++    }
++    else
++    {
++        why = za::String{"could not put its files in "} + root;
++    }
++    registry.files = ZA_MOVE(before);
++    writeRegistry();
++    files::removeAll((root + readySuffix).cStr());
++    return false;
++}
++
++// The job its thread handed off: its console line, and what it unpacked put in place (one that failed has removed its
++// own). poll(), and finish(): a job that finished as the game quit is taken too (poll() never runs again).
+ void takeFinished()
+ {
+     za::UniquePtr<Job> taken;
+@@ -1705,65 +1939,27 @@ void takeFinished()
+         return;
+     }
+     static_cast<Job&>(current) = ZA_MOVE(*taken); // (the registered job holds the live one: vr_memstats)
+-    const Job& j               = current;
+-    Con_SafePrintf("maps: %s - %s\n", j.title.cStr(), j.message.cStr());
+-    settleCacheAfterJob(j); // (the download cache: a failed job's zip dropped, the rest kept to the cap)
+-    // A job that did not finish is rolled back: the files its unpacking wrote are removed, so no half-installed package
+-    // is left offering Play. Not one the registry names (the package installed before: a pak's file is written over
+-    // its own copy, and stays its installed one).
+-    if (j.phase != Phase::Done)
++    if (current.phase == Phase::Done && current.install)
+     {
+-        int removed = 0;
+-        for (const InstalledFile& f : j.wrote)
+-        {
+-            bool recorded = false;
+-            for (const InstalledFile& r : registry.files)
+-            {
+-                recorded = recorded || (r.sha == f.sha && r.path == f.path);
+-            }
+-            if (!recorded)
+-            {
+-                removed += files::remove((addonDir(j.sha) + "/" + f.path).cStr()) ? 1 : 0;
+-            }
+-        }
+-        if (!installed(j.sha))
+-        {
+-            files::removeAll(addonDir(j.sha).cStr()); // (its folder, and the folders made for it)
+-        }
+-        if (removed)
++        // Installing writes files and reports them; it never starts a map. Playing is its own action (play(),
++        // maps_play, the page's Play button), so a package can be got ready without leaving the current map.
++        za::String why;
++        if (!commitInstall(current, why))
+         {
+-            VR_FileCacheForget();
+-            Con_SafePrintf("maps: %s - the %d file(s) it had unpacked were removed\n", j.title.cStr(), removed);
++            current.phase   = Phase::Failed;
++            current.message = why;
+         }
+-        current.wrote.clear();
+-        return;
+     }
+-    if (j.wrote.size())
++    if (current.gameCode && !knownGameCode(current.sha.cStr()))
+     {
+-        for (const InstalledFile& f : j.wrote)
+-        {
+-            bool listed = false; // (a package installed again: its files listed once)
+-            for (InstalledFile& r : registry.files)
+-            {
+-                if (r.sha == f.sha && r.path == f.path)
+-                {
+-                    r.bytes = f.bytes;
+-                    listed  = true;
+-                    break;
+-                }
+-            }
+-            if (!listed)
+-            {
+-                registry.files.pushBack(f);
+-            }
+-        }
+-        rebuildPackages();
+-        if (!writeRegistry())
+-        {
+-            Con_DPrintf("map install: could not write %s\n", registryPath.cStr());
+-        }
+-        // Installing writes files and reports them; it never starts a map. Playing is its own action (play(),
+-        // maps_play, the page's Play button), so a package can be got ready without leaving the current map.
++        foundGameCode.pushBack(current.sha);
++    }
++    const Job& j = current;
++    Con_SafePrintf("maps: %s - %s\n", j.title.cStr(), j.message.cStr());
++    settleCacheAfterJob(j); // (the download cache: a failed job's zip dropped, the rest kept to the cap)
++    if (j.phase != Phase::Done)
++    {
++        current.wrote.clear();
+     }
+ }
+ 
+@@ -1815,6 +2011,18 @@ bool refusedUrl(const char* url)
+     return refuseLocal() && localAddress(url);
+ }
+ 
++bool knownGameCode(const char* sha)
++{
++    for (const za::String& s : foundGameCode)
++    {
++        if (s == sha)
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
+ bool begin(const mapindex::Entry* entry, bool install, za::String* why)
+ {
+     ensureStarted();
+@@ -1830,6 +2038,12 @@ bool begin(const mapindex::Entry* entry, bool install, za::String* why)
+     {
+         return refuse("no package");
+     }
++    if (install && !vr_maps_allow_progs.value &&
++        (entry->hasProgs || knownGameCode(mapindex::index().field(entry->sha256))))
++    {
++        // (the index lists it: refused before downloading. One inside a pak is found as it is unpacked: extractZip)
++        return refuse(refusedGameCode(za::String{"progs.dat"}));
++    }
+     if (jobRunning.loadSeqCst())
+     {
+         return refuse(statusLine() + " - one job at a time (maps_cancel, or Cancel on the page, stops it)");
+@@ -1878,10 +2092,9 @@ bool begin(const mapindex::Entry* entry, bool install, za::String* why)
+             return refuse("its download is on a local address (refused: vr_maps_allow_local 0)");
+         }
+     }
+-    request.root         = addonDir(request.sha);
+-    request.zipBytes     = entry->bytes;
+-    request.install      = install;
+-    request.wasInstalled = installed(request.sha);
++    request.root        = addonDir(request.sha) + stagingSuffix;
++    request.zipBytes    = entry->bytes;
++    request.install     = install;
+     request.maxZipBytes = vr_maps_max_download_mb.value > 0.f
+                               ? static_cast<za::U64>(static_cast<double>(vr_maps_max_download_mb.value) * 1024.0 * 1024.0)
+                               : 0;
+@@ -2050,10 +2263,17 @@ bool uninstall(const za::String& sha)
+             keep.pushBack(f);
+         }
+     }
+-    files::removeAll(addonDir(sha).cStr()); // (the package's own folder: nothing in it is another's)
+-    registry.files = ZA_MOVE(keep);
++    // Its own folder: nothing in it is another's. Moved aside until the registry has forgotten it (recoverFolders).
++    const za::String old = addonDir(sha) + oldSuffix;
++    if (files::isDirectory(old.cStr()))
++    {
++        files::removeAll(old.cStr());
++    }
++    const bool aside = files::rename(addonDir(sha).cStr(), old.cStr());
++    registry.files   = ZA_MOVE(keep);
+     rebuildPackages();
+     writeRegistry();
++    files::removeAll((aside ? old : addonDir(sha)).cStr());
+     VR_FileCacheForget(); // (a map removed: the listings forget it too)
+     Con_SafePrintf("maps: removed %d file(s) (%s).\n", removed, addonDir(sha).cStr());
+     return true;
+@@ -2135,11 +2355,15 @@ za::String startMap(const za::String& sha, za::String* why, int* mapCount)
+         });
+     }
+     // None given (about half of the index's packages), or none of them installed: its own maps, "start" if one is,
+-    // else the first by name.
++    // else the first by name (not one in a folder under maps/, if there is another: those are a map's pieces).
+     for (za::SizeT i = 0; pick.empty() && i < maps.size(); i++)
+     {
+         pick = maps[i] == "start" ? maps[i] : za::String{};
+     }
++    for (za::SizeT i = 0; pick.empty() && i < maps.size(); i++)
++    {
++        pick = maps[i].findFirstOf('/') == za::StringView::nPos ? maps[i] : za::String{};
++    }
+     if (pick.empty() && !maps.empty())
+     {
+         pick = maps[0];
+diff --git a/Quake/vr/vr_mapinstall.hpp b/Quake/vr/vr_mapinstall.hpp
+index c19f18d68890e699dcbf859282bf45dbfa9e9f9d..f790e4b1b2203b3124e01123cac4a84d23a63698 100644
+--- a/Quake/vr/vr_mapinstall.hpp
++++ b/Quake/vr/vr_mapinstall.hpp
+@@ -80,6 +80,7 @@ struct Job
+     za::String                title; // its title, for the console line and the page
+     Phase                     phase{Phase::Idle};
+     bool                      install{true}; // false: only download the zip
++    bool                      gameCode{false}; // it failed because the package carries its own game code
+     za::String                message;       // what to show ("4.1 MB of 5.1 MB", "12 files written, 2 already there")
+     za::U64                   gotBytes{0};   // zip bytes received so far
+     za::U64                   zipBytes{0};   // the package's size (the index's), for the percent
+@@ -87,11 +88,11 @@ struct Job
+     int                       downloadMs{0};
+     int                       written{0}; // files written
+     int                       skipped{0}; // files left as they were (already on disk)
+-    za::Vector<InstalledFile> wrote;      // what it put in the game dir (poll() records these in maps_installed.txt)
++    za::Vector<InstalledFile> wrote;      // what it unpacked (poll() records these in maps_installed.txt)
+ 
+     auto members()
+     {
+-        return mem::list(sha, title, phase, install, message, gotBytes, zipBytes, extractMs, downloadMs, written, skipped, wrote);
++        return mem::list(sha, title, phase, install, gameCode, message, gotBytes, zipBytes, extractMs, downloadMs, written, skipped, wrote);
+     }
+ };
+ 
+@@ -119,10 +120,15 @@ void poll();
+ // What a download_t's refuse_local is set to (vr_maps_allow_local 0: refused).
+ [[nodiscard]] bool refuseLocal();
+ 
+-// Begin the job (false: another one is running, or no package; `why` says which). `install` false: only the zip.
++// An install found game code in this package (one the index doesn't list, in a pak), since the game started.
++[[nodiscard]] bool knownGameCode(const char* sha);
++
++// Begin the job (false: another one is running, or no package; `why` says which). `install` false: only the zip. One
++// installed already is installed again: it stays as it is until the new files are all there, then they take its place.
+ bool begin(const mapindex::Entry* entry, bool install, za::String* why = nullptr);
+ // The running job stopped (maps_cancel, the page's Cancel): the download within a second, the unpacking before its next
+-// file; its zip stays out of the cache, the files already unpacked stay recorded. False: no job is running.
++// file; its zip stays out of the cache, what it had unpacked is removed, and a package being installed again stays as it
++// was. False: no job is running.
+ bool cancel();
+ // A job is running (its thread has not handed it off yet), and whether it was asked to stop.
+ [[nodiscard]] bool running();
+diff --git a/Quake/vr/vr_menu_maps.inc b/Quake/vr/vr_menu_maps.inc
+index 023c5e234cca2adec385e63bdbf5a16b886e0902..f7ab9cdcf127d271c004413f43c3bde4dde509f3 100644
+--- a/Quake/vr/vr_menu_maps.inc
++++ b/Quake/vr/vr_menu_maps.inc
+@@ -7,7 +7,7 @@
+ // pressed twice (the second within mapsConfirmSeconds) to act: Uninstall removes its files and its record
+ // (above them, when the package has an autosave: Continue, its newest loaded directly with its run's choices, no Run
+ // Setup: vr_continue.cpp, "Continue on the launch rows")
+-// (mapinstall::uninstall, as maps_uninstall), Reinstall does that and installs it again. Included by vr_menu.cpp, after
++// (mapinstall::uninstall, as maps_uninstall), Reinstall installs it again over them (as maps_install). Included by vr_menu.cpp, after
+ // vr_menu_search.inc, whose text box, keyboard, key hit test and text drawing this page uses, and whose layout(),
+ // drawHelp and pages' bookkeeping it shares.
+ //
+@@ -237,8 +237,9 @@ void mapsRunSearch()
+     {
+         q.mapSize = mapPage.sizeFacets[mapPage.sizeIdx - 1].value;
+     }
+-    // (the installed ones listed whatever vr_maps_allow_progs says: they are there already)
+-    q.allowProgs  = vr_maps_allow_progs.value != 0.f || mapPage.shown == MapsShowInstalled;
++    // (the installed ones listed whatever vr_maps_allow_progs says: they are there already; and a typed search lists the
++    // mods it finds too, which say why they can't be installed: mapsRefused)
++    q.allowProgs  = vr_maps_allow_progs.value != 0.f || mapPage.shown == MapsShowInstalled || !mapPage.query.empty();
+     q.sort        = mapsSorts[mapPage.sort].sort;
+     q.newestFirst = mapsSorts[mapPage.sort].newestFirst;
+     q.minRating   = mapsRatings[mapPage.rating].min;
+@@ -281,7 +282,7 @@ void mapsRunSearch()
+     mapPage.sigRating    = mapPage.rating;
+     mapPage.sigShown     = mapPage.shown;
+     mapPage.sigSource    = mapPage.source;
+-    mapPage.sigProgs     = q.allowProgs ? 1 : 0;
++    mapPage.sigProgs     = vr_maps_allow_progs.value != 0.f ? 1 : 0; // (as mapsShown compares it)
+     mapPage.sigFetched   = mapindex::generation();
+     mapPage.sigInstalled = static_cast<int>(mapinstall::installedList().size());
+     mapPage.resultScroll = 0;
+@@ -446,6 +447,14 @@ void mapsPick(int r)
+     return e.source == mapindex::Source::Slipseer && !e.urls.len;
+ }
+ 
++// A mod with its own game code (the index lists a progs.dat, or an install found one in a pak): shown in a search,
++// never installed.
++[[nodiscard]] bool mapsRefused(const mapindex::Entry& e)
++{
++    return !vr_maps_allow_progs.value &&
++           (e.hasProgs || mapinstall::knownGameCode(mapindex::index().field(e.sha256)));
++}
++
+ void mapsScrollTo(int r)
+ {
+     mapPage.resultScroll = CLAMP(0,
+@@ -550,8 +559,7 @@ void mapsContinue()
+ }
+ 
+ // Uninstall or Reinstall pressed: the first press arms it (its label asks to confirm), a second for the same package
+-// within mapsConfirmSeconds acts. Reinstall: uninstalled, then installed again from the index (its zip from the cache
+-// when there).
++// within mapsConfirmSeconds acts. Reinstall: installed again from the index over the one that is there.
+ void mapsManageAt(int button)
+ {
+     const int r = mapsSelected();
+@@ -570,19 +578,16 @@ void mapsManageAt(int button)
+         return;
+     }
+     mapPage.armedButton = -1;
+-    const bool removed  = mapinstall::uninstall(sha);
+-    Con_Printf("maps: %s %s%s\n",
+-               mapindex::index().field(e->title),
+-               removed ? "uninstalled" : "not uninstalled",
+-               removed && button == MapButtonReinstall ? "; installing it again" : "");
+-    if (!removed)
++    if (button == MapButtonReinstall)
+     {
+-        S_LocalSound("misc/menu1.wav");
++        mapsInstallAt(r); // (its own sound; the installed one stays until the new one is whole)
+         return;
+     }
+-    if (button == MapButtonReinstall)
++    const bool removed = mapinstall::uninstall(sha);
++    Con_Printf("maps: %s %s\n", mapindex::index().field(e->title), removed ? "uninstalled" : "not uninstalled");
++    if (!removed)
+     {
+-        mapsInstallAt(r); // (its own sound)
++        S_LocalSound("misc/menu1.wav");
+         return;
+     }
+     S_LocalSound("misc/menu3.wav");
+@@ -1080,8 +1085,8 @@ void drawMapsDetail(const MapsLayout& m, const menupaint::Painter& p)
+     {
+         const char* help = mapPage.results.empty()
+                                ? "Type with the floating keyboard (or a keyboard). The filters along the bottom choose what kind of "
+-                                 "package is listed and the order. Packages that bring their own progs.dat are left out "
+-                                 "(vr_maps_allow_progs, Debug > Tools)."
++                                 "package is listed and the order. Mods with their own game code can't be installed; "
++                                 "search for one by name to see it."
+                                : "Pick a map (point and click, or the sticks) to read it here: its author, where it is "
+                                  "from, what it needs, its description. Enter installs it, or plays it once installed; "
+                                  "Uninstall and Reinstall come under an installed one. The bottom bar sorts the list and "
+@@ -1158,8 +1163,14 @@ void drawMapsDetail(const MapsLayout& m, const menupaint::Painter& p)
+                                                 " maps; maps_play in the console starts another)."
+                                           : za::String{"Play starts "} + start + ".";
+         }
+-        const za::String mod = mapinstall::madeFor(e);
+-        if (mod.empty() && e.source == mapindex::Source::Slipseer)
++        const bool refused = !have && mapsRefused(e);
++        if (refused)
++        {
++            mapPage.notes = "Can't be installed: this is a mod with its own game code (progs.dat). Quake VR only runs "
++                            "its own game code.";
++        }
++        const za::String mod = refused ? za::String{} : mapinstall::madeFor(e);
++        if (!refused && mod.empty() && e.source == mapindex::Source::Slipseer)
+         {
+             mapPage.notes += za::String{mapPage.notes.empty() ? "" : " "} + "Needs only Quake.";
+         }
+@@ -1190,10 +1201,15 @@ void drawMapsDetail(const MapsLayout& m, const menupaint::Painter& p)
+         }
+     }
+     const za::String& problem = mapinstall::playProblem(sha);
+-    const char*       notes   = problem.size() ? problem.cStr() : mapPage.notes.cStr();
++    // (why its last install failed, until another job starts: the status line cuts a long reason short)
++    const mapinstall::Job& last   = mapinstall::job();
++    const bool             failed = last.phase == mapinstall::Phase::Failed && last.sha == sha;
++    const za::String       reason =
++        failed ? za::String{have ? "Not reinstalled: " : "Not installed: "} + last.message + "." : za::String{};
++    const char* notes = failed ? reason.cStr() : problem.size() ? problem.cStr() : mapPage.notes.cStr();
+     if (*notes)
+     {
+-        const int lines = drawMapsWrapped(notes, x, y, 6.f, width, 4);
++        const int lines = drawMapsWrapped(notes, x, y, 6.f, width, failed ? 8 : 5);
+         y += static_cast<float>(lines) * 8.f + 4.f;
+     }
+ 
+@@ -1248,8 +1264,9 @@ void drawMapsDetail(const MapsLayout& m, const menupaint::Painter& p)
+         q_snprintf(mapsText.meta,
+                    sizeof(mapsText.meta),
+                    "%s",
+-                   have ? "Installed: press Enter, or Play below, to start it."
+-                        : "Press Enter, or Install below, to get it.");
++                   have             ? "Installed: press Enter, or Play below, to start it."
++                   : mapsRefused(e) ? ""
++                                    : "Press Enter, or Install below, to get it.");
+         drawMapsWrapped(mapsText.meta, x, y, 6.f, width, 2);
+     }
+ }
+@@ -1296,7 +1313,7 @@ void drawMapsPage()
+         {
+             q_snprintf(more,
+                        sizeof(more),
+-                       "%d-%d of %d  %d hidden: their own progs.dat",
++                       "%d-%d of %d  %d mods hidden (own game code)",
+                        mapPage.resultScroll + 1,
+                        q_min(mapPage.resultScroll + mapPage.visibleResults, n),
+                        n,
+@@ -1407,7 +1424,7 @@ void drawMapsPage()
+                        sizeLabel.cStr(),
+                        e.files,
+                        mapsText.author,
+-                       working ? "  ..." : (have ? "  installed" : ""));
++                       working ? "  ..." : (have ? "  installed" : (mapsRefused(e) ? "  mod, can't install" : "")));
+         }
+         const int fit     = static_cast<int>(width / 5.f);
+         const int metaLen = static_cast<int>(strlen(mapsText.meta));
+@@ -1485,6 +1502,10 @@ void drawMapsPage()
+         {
+             drawMapsButton(p, m, MapButtonAction, "Reading its page...", hot, false);
+         }
++        else if (r >= 0 && !have && mapsRefused(*mapPage.results[r]))
++        {
++            drawMapsButton(p, m, MapButtonAction, "Can't install", hot, false);
++        }
+         else if (r >= 0)
+         {
+             const za::U64    bytes     = mapPage.results[r]->bytes;
 diff --git a/Quake/vr/vr_stereo.cpp b/Quake/vr/vr_stereo.cpp
-index be0cd0b..9f7d126 100644
+index be0cd0bfae4cb56d8b2391d6aff6f050948c3368..9f7d12684cc371134a0feb74ebe6616e001864f4 100644
 --- a/Quake/vr/vr_stereo.cpp
 +++ b/Quake/vr/vr_stereo.cpp
 @@ -56,6 +56,7 @@
@@ -723,8 +1612,23 @@ index be0cd0b..9f7d126 100644
                                    : singlePass && !layered                ? "single-pass stereo without the two-layer image"
                                    : singlePass && GL_NeedsSceneEffects()  ? "single-pass stereo with a scene effect"
                                    : spacewarp::frameOn()                 ? "SpaceWarp (its motion target needs the scene's targets)"
+diff --git a/Quake/vr/vr_update.cpp b/Quake/vr/vr_update.cpp
+index 11e27e197e0fd39c73da92a0f41b64a239449cc3..1e3cabe1e7f39fccf87dcca3aebb7afb0888370b 100644
+--- a/Quake/vr/vr_update.cpp
++++ b/Quake/vr/vr_update.cpp
+@@ -745,6 +745,10 @@ void start()
+         startNote = "off (vr_update_check 0)";
+         return;
+     }
++#ifdef QVR_STEAM_FRAME
++    startNote = "not run (the feed's releases are the PC's, not this build's: vr_update_check_now asks)";
++    return;
++#endif
+     if (getenv("QVR_TEST_BACKGROUND"))
+     {
+         startNote = "not run (a test run: vr_update_check_now asks)";
 diff --git a/Quake/vr/vr_xr_linuxgl.cpp b/Quake/vr/vr_xr_linuxgl.cpp
-index 063f155..e063c56 100644
+index 063f1559cf35d655a37e88a13e39a91fa1d9e545..e063c5695da7741262a6cba260b52ad47e2278e6 100644
 --- a/Quake/vr/vr_xr_linuxgl.cpp
 +++ b/Quake/vr/vr_xr_linuxgl.cpp
 @@ -101,7 +101,14 @@ bool glxCurrent(Binding& out, const char** why)
@@ -743,3 +1647,21 @@ index 063f155..e063c56 100644
      {
          int screen = DefaultScreen(display);
          glXQueryContext(display, context, GLX_SCREEN, &screen);
+diff --git a/docs/INSTALL.md b/docs/INSTALL.md
+index aba27dd927d60c9cdb4069125c9cd46d275d2de1..f606ee51d4c288f8da0ed3b6a247e402a8d72b99 100644
+--- a/docs/INSTALL.md
++++ b/docs/INSTALL.md
+@@ -327,9 +327,10 @@ folder for a zip install).
+   all, Quaddicted or Slipseer; with all, each map is tagged with its source). Pick one to read its author and source,
+   what it needs (Arcane Dimensions, Copper...), its description and (Slipseer) its screenshot, then **Install**:
+   it is downloaded and unpacked in the background, into its own folder `qvr_addons\<id>\`, and
+-  **Play** starts it. An installed package also has **Uninstall** and **Reinstall** (press twice to confirm).
+-  Packages that bring their own `progs.dat` are left out, since QVR:U runs its own gameplay
+-  (`vr_maps_allow_progs 1` lists them). The downloads are kept in `cache\maps\`, at most `vr_maps_cache_mb` (512) MB;
++  **Play** starts it. An installed package also has **Uninstall** and **Reinstall** (press twice to confirm; a
++  reinstall replaces the old files once the new ones are all there).
++  Packages that bring their own `progs.dat` can't be installed, since QVR:U runs its own gameplay: they are left out
++  of the list, and a search that finds one shows it with the reason. The downloads are kept in `cache\maps\`, at most `vr_maps_cache_mb` (512) MB;
+   `vr_maps_fetch 0` (or `-nomapindex`) stops the start-up fetch. The console has the same: `maps_list`, `maps_info`,
+   `maps_install`, `maps_play`, `maps_installed`, `maps_uninstall`, `maps_status`, `maps_cancel`, `maps_fetch`.
+ - **A map without its own `progs.dat`:** put its `.bsp` in `quakevr\maps`, then load it with
